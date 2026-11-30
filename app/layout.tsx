@@ -2,7 +2,6 @@ import type { Metadata, Viewport } from 'next'
 import { headers } from 'next/headers'
 import './globals.css'
 import { AppProvider } from '@/frontend/stores/app'
-import { AuthGate } from '@/frontend/features/auth/AuthGate'
 import { AppShell } from '@/frontend/components/shell/AppShell'
 import { BRAND, MODULE_NAME } from '@/frontend/lib/module'
 
@@ -29,12 +28,9 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
         <script nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
       </head>
       <body>
-        {/* Outermost: with LM_AUTH_MODE=on nothing else starts (streams, polling) until signed in; off = unchanged */}
-        <AuthGate>
-          <AppProvider>
-            <AppShell>{children}</AppShell>
-          </AppProvider>
-        </AuthGate>
+        <AppProvider>
+          <AppShell>{children}</AppShell>
+        </AppProvider>
       </body>
     </html>
   )

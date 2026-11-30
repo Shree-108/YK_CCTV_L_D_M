@@ -7,7 +7,7 @@ import { Api } from '../../api/endpoints'
 import type { Camera } from '../../api/types'
 import { invalidate, useQuery } from '../../hooks/useQuery'
 import { ago, cx, num } from '../../lib/format'
-import { lockedFor, useApp } from '../../stores/app'
+import { useApp } from '../../stores/app'
 import { Badge, Button, Field, Input, PageHeader, Panel, Segmented, Select, Slider, StatusBadge, Tabs, Toggle } from '../../components/ui/primitives'
 import { ConfirmDialog, Drawer } from '../../components/ui/overlay'
 import { DataTable } from '../../components/ui/table'
@@ -20,7 +20,7 @@ import { AutoRoiPanel } from './AutoRoiPanel'
 export default function CamerasPage() {
   const params = useSearchParams()
   const router = useRouter()
-  const { isAdmin, role, loginOn, toast } = useApp()
+  const { toast } = useApp()
   const cams = useQuery('cameras:list', Api.cameras, { poll: 10000 })
   const [view, setView] = useState<'cards' | 'list'>('cards')
   const [detail, setDetail] = useState<string | null>(null)
@@ -38,19 +38,18 @@ export default function CamerasPage() {
       invalidate('cameras')
     } catch (e) { toast({ tone: 'crit', title: 'Update failed', body: (e as Error).message }) }
   }
-  const lock = lockedFor('admin', role, loginOn)
 
   return (
     <div className="flex flex-col gap-3">
       <PageHeader title="Cameras" description="Stores, camera sources and per-camera detection overrides. Each camera belongs to one store; each camera runs in its own worker and reconnects automatically."
         actions={<>
           <Segmented label="View" value={view} onChange={setView} options={[{ value: 'cards', label: 'Cards', icon: LayoutGrid }, { value: 'list', label: 'List', icon: List }]} />
-          <Button variant="primary" icon={Plus} disabled={!isAdmin} title={lock} onClick={() => router.replace('/cameras?new=1')}>Add camera</Button>
+          <Button variant="primary" icon={Plus} onClick={() => router.replace('/cameras?new=1')}>Add camera</Button>
         </>} />
       <StoresPanel />
       {cams.error && !cams.data ? <ErrorState error={cams.error} onRetry={cams.refetch} /> : !cams.data ? <LoadingState rows={5} /> : list.length === 0 ? (
         <Panel><EmptyState icon={CameraIcon} title="No cameras configured" body="Connect your first CCTV camera to begin monitoring. RTSP, HTTP streams, video files (looped) and local webcams are supported."
-          action={<Button variant="primary" icon={Plus} disabled={!isAdmin} title={lock} onClick={() => router.replace('/cameras?new=1')}>Add camera</Button>} /></Panel>
+          action={<Button variant="primary" icon={Plus} onClick={() => router.replace('/cameras?new=1')}>Add camera</Button>} /></Panel>
       ) : view === 'cards' ? (
         <div className="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
           {list.map((c) => (
@@ -66,9 +65,9 @@ export default function CamerasPage() {
               </div>
               <div className="mt-auto flex gap-1 border-t border-line p-2">
                 <Button size="sm" onClick={() => setDetail(c.id)}>Open</Button>
-                <Button size="sm" variant="ghost" icon={Pencil} disabled={!isAdmin} title={lock} onClick={() => router.replace(`/cameras?id=${encodeURIComponent(c.id)}`)}>Configure</Button>
-                <Button size="sm" variant="ghost" icon={Power} disabled={!isAdmin} title={lock} onClick={() => toggle(c)}>{c.enabled ? 'Disable' : 'Enable'}</Button>
-                <Button size="sm" variant="ghost" icon={Trash2} disabled={!isAdmin} title={lock} className="ml-auto text-crit" onClick={() => setDel(c)} aria-label={`Delete ${c.id}`} />
+                <Button size="sm" variant="ghost" icon={Pencil} onClick={() => router.replace(`/cameras?id=${encodeURIComponent(c.id)}`)}>Configure</Button>
+                <Button size="sm" variant="ghost" icon={Power} onClick={() => toggle(c)}>{c.enabled ? 'Disable' : 'Enable'}</Button>
+                <Button size="sm" variant="ghost" icon={Trash2} className="ml-auto text-crit" onClick={() => setDel(c)} aria-label={`Delete ${c.id}`} />
               </div>
             </section>
           ))}
@@ -88,8 +87,8 @@ export default function CamerasPage() {
             { key: 'upd', header: 'Updated', cell: (c) => ago(c.updated_at), hideable: true },
             { key: 'act', header: '', cell: (c) => (
               <div className="flex gap-1" onClick={(e) => e.stopPropagation()}>
-                <Button size="sm" variant="ghost" icon={Pencil} disabled={!isAdmin} title={lock} onClick={() => router.replace(`/cameras?id=${encodeURIComponent(c.id)}`)}>Edit</Button>
-                <Button size="sm" variant="ghost" icon={Power} disabled={!isAdmin} title={lock} onClick={() => toggle(c)}>{c.enabled ? 'Disable' : 'Enable'}</Button>
+                <Button size="sm" variant="ghost" icon={Pencil} onClick={() => router.replace(`/cameras?id=${encodeURIComponent(c.id)}`)}>Edit</Button>
+                <Button size="sm" variant="ghost" icon={Power} onClick={() => toggle(c)}>{c.enabled ? 'Disable' : 'Enable'}</Button>
               </div>) },
           ]} />
         </Panel>

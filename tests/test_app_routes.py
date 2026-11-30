@@ -1,4 +1,4 @@
-"""The LDM application exposes only litter-detection, CCTV and login routes.
+"""The LDM application exposes only litter-detection and CCTV routes (no login / account routes).
 
 Invoice extraction was moved out of this project; these checks keep it from being re-registered by accident.
 """

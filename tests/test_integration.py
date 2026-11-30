@@ -25,7 +25,7 @@ from backend.services.pipeline import StreamPipeline, detect_image, detect_video
 
 from .conftest import CLEAN_FRAMES, V3_CLASSES, V3_VERSION, fixture_boxes, iou, needs_v3
 
-AUTH = {"Authorization": "Bearer test-admin-token"}
+AUTH: dict[str, str] = {}          # the API has no authentication: no credentials are sent
 
 
 def _frame() -> np.ndarray:
@@ -297,7 +297,7 @@ def _jpg(img) -> bytes:
 @needs_v3
 def test_api_health_and_models(client):
     h = client.get("/api/health").json()
-    assert h["status"] == "ok" and h["model"]["version"] == V3_VERSION and h["admin_enabled"]
+    assert h["status"] == "ok" and h["model"]["version"] == V3_VERSION and "admin_enabled" not in h   # no admin token any more
     assert h["model"]["classes"] == V3_CLASSES
     m = client.get("/api/models").json()
     assert m["active"] == V3_VERSION and any(x["active"] for x in m["models"])
@@ -364,12 +364,10 @@ def test_api_invalid_inputs(client, cfg):
     # size limits: see test_upload_limits.py
 
 
-def test_api_admin_auth_and_camera_crud(client_nomodel):
+def test_api_camera_crud(client_nomodel):
     client = client_nomodel
     cam = {"id": "CAM01", "name": "Main Entrance", "source": "env:CAM01_RTSP_URL", "location": "Front",
            "enabled": False}
-    assert client.post("/api/cameras", json=cam).status_code == 401
-    assert client.post("/api/cameras", json=cam, headers={"Authorization": "Bearer wrong"}).status_code == 401
     r = client.post("/api/cameras", json=cam, headers=AUTH)
     assert r.status_code == 201 and r.json()["store_id"] is None
     assert not any("roi" in k for k in r.json())                     # ROI removed: no roi / roi_status in the camera
@@ -391,7 +389,6 @@ def test_api_settings(client_nomodel):
     client = client_nomodel
     s = client.get("/api/settings").json()["settings"]
     assert s["confidence"]["confirmed_threshold"] == 0.6
-    assert client.put("/api/settings", json={"tracking": {"temporal_window": 7}}).status_code == 401
     r = client.put("/api/settings", json={"tracking": {"temporal_window": 7, "min_confirmations": 4}}, headers=AUTH)
     assert r.status_code == 200 and r.json()["settings"]["tracking"]["temporal_window"] == 7
     bad = client.put("/api/settings", json={"confidence": {"weak_threshold": 0.9}}, headers=AUTH)

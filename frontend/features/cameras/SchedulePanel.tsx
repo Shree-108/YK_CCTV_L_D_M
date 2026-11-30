@@ -24,7 +24,7 @@ function countdown(sec: number) {
 
 /** Random-interval screenshot capture for one camera: controls, next capture, history. */
 export function SchedulePanel({ cameraId, cameraState }: { cameraId: string; cameraState: string }) {
-  const { isAdmin, toast } = useApp()
+  const { toast } = useApp()
   const sched = useQuery(`schedule:${cameraId}`, () => Api.schedule(cameraId), { poll: 5000 })
   const caps = useQuery(`captures:${cameraId}`, () => Api.captures(cameraId, 12), { poll: 10000 })
   const s = sched.data
@@ -85,11 +85,11 @@ export function SchedulePanel({ cameraId, cameraState }: { cameraId: string; cam
           {s?.last_error && <p className="rounded-md border border-crit/30 bg-crit-bg px-2 py-1 text-[11.5px] text-crit">{s.last_error}</p>}
           {s && !s.model_available && <p className="rounded-md border border-warn/30 bg-warn-bg px-2 py-1 text-[11.5px] text-warn">{s.model_note}</p>}
           <div className="mt-1 flex flex-wrap gap-1.5">
-            {s?.state === 'stopped' && <Button size="sm" variant="primary" icon={Play} disabled={!isAdmin} loading={busy === 'start'} onClick={() => act('start')}>Start</Button>}
-            {s?.state === 'running' && <Button size="sm" icon={Pause} disabled={!isAdmin} loading={busy === 'pause'} onClick={() => act('pause')}>Pause</Button>}
-            {s?.state === 'paused' && <Button size="sm" variant="primary" icon={Play} disabled={!isAdmin} loading={busy === 'resume'} onClick={() => act('resume')}>Resume</Button>}
-            {s && s.state !== 'stopped' && <Button size="sm" variant="ghost" icon={Square} disabled={!isAdmin} loading={busy === 'stop'} onClick={() => act('stop')}>Stop</Button>}
-            <Button size="sm" icon={CameraIcon} disabled={!isAdmin || !!s?.busy} loading={busy === 'capture-now'} onClick={() => act('capture-now')}>Capture Now</Button>
+            {s?.state === 'stopped' && <Button size="sm" variant="primary" icon={Play} loading={busy === 'start'} onClick={() => act('start')}>Start</Button>}
+            {s?.state === 'running' && <Button size="sm" icon={Pause} loading={busy === 'pause'} onClick={() => act('pause')}>Pause</Button>}
+            {s?.state === 'paused' && <Button size="sm" variant="primary" icon={Play} loading={busy === 'resume'} onClick={() => act('resume')}>Resume</Button>}
+            {s && s.state !== 'stopped' && <Button size="sm" variant="ghost" icon={Square} loading={busy === 'stop'} onClick={() => act('stop')}>Stop</Button>}
+            <Button size="sm" icon={CameraIcon} disabled={!!s?.busy} loading={busy === 'capture-now'} onClick={() => act('capture-now')}>Capture Now</Button>
           </div>
         </div>
         <div className="grid min-w-0 grid-cols-3 gap-2">
@@ -102,7 +102,7 @@ export function SchedulePanel({ cameraId, cameraState }: { cameraId: string; cam
           </Field>
           <div className="col-span-3 flex items-center justify-between gap-2">
             <p className="text-[11px] text-fg-3">Random time between min and max (default 120–180 min). Same value in both = fixed interval (e.g. 45 or 120). Failed captures retry after {s?.config.retry_minutes ?? 10} min.</p>
-            <Button size="sm" icon={Save} disabled={!isAdmin} loading={busy === 'save'} onClick={save}>Save</Button>
+            <Button size="sm" icon={Save} loading={busy === 'save'} onClick={save}>Save</Button>
           </div>
         </div>
       </div>

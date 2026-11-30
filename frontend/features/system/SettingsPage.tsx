@@ -3,7 +3,7 @@
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useEffect, useState, type ReactNode } from 'react'
-import { KeyRound, LogOut, Monitor, Moon, RotateCcw, Save, Sun } from 'lucide-react'
+import { Monitor, Moon, RotateCcw, Save, Sun } from 'lucide-react'
 import { API_BASE } from '../../api/client'
 import { Api } from '../../api/endpoints'
 import type { Settings } from '../../api/types'
@@ -13,11 +13,11 @@ import { useApp } from '../../stores/app'
 import { Badge, Button, Field, Input, PageHeader, Panel, Segmented, Select, Slider, Toggle, Unavailable } from '../../components/ui/primitives'
 import { ErrorState, LoadingState } from '../../components/ui/states'
 
-type Tab = 'general' | 'appearance' | 'detection' | 'tracking' | 'alerts' | 'cameras' | 'models' | 'storage' | 'notifications' | 'security'
+type Tab = 'general' | 'appearance' | 'detection' | 'tracking' | 'alerts' | 'cameras' | 'models' | 'storage' | 'notifications'
 const TABS: { value: Tab; label: string }[] = [
   { value: 'general', label: 'General' }, { value: 'appearance', label: 'Appearance' }, { value: 'detection', label: 'Detection' },
   { value: 'tracking', label: 'Tracking' }, { value: 'alerts', label: 'Alerts' }, { value: 'cameras', label: 'Cameras' }, { value: 'models', label: 'Models' },
-  { value: 'storage', label: 'Storage' }, { value: 'notifications', label: 'Notifications' }, { value: 'security', label: 'Security' },
+  { value: 'storage', label: 'Storage' }, { value: 'notifications', label: 'Notifications' },
 ]
 
 type Patch = { [K in keyof Settings]?: Partial<Settings[K]> }
@@ -26,7 +26,7 @@ export default function SettingsPage() {
   const params = useSearchParams()
   const router = useRouter()
   const tab = (params.get('tab') as Tab) ?? 'general'
-  const { isAdmin, loginOn, toast } = useApp()
+  const { toast } = useApp()
   const q = useQuery('settings', Api.settings)
   const [draft, setDraft] = useState<Settings | null>(null)
   const [saving, setSaving] = useState(false)
@@ -60,7 +60,7 @@ export default function SettingsPage() {
       <PageHeader title="Settings" description="Global detection settings are stored in the database and apply to every camera without its own override. Secrets live only in the server’s environment."
         actions={detectionTabs.includes(tab) && <>
           <Button variant="ghost" icon={RotateCcw} disabled={!dirty} onClick={() => q.data && setDraft(q.data.settings)}>Discard</Button>
-          <Button variant="primary" icon={Save} disabled={!dirty || !isAdmin} loading={saving} title={!isAdmin ? 'Admin sign-in required' : undefined} onClick={save}>Save changes</Button>
+          <Button variant="primary" icon={Save} disabled={!dirty} loading={saving} onClick={save}>Save changes</Button>
         </>} />
       <div className="grid gap-3 lg:grid-cols-[200px_minmax(0,1fr)]">
         <nav aria-label="Settings sections" className="flex gap-1 overflow-x-auto lg:flex-col">
@@ -71,15 +71,13 @@ export default function SettingsPage() {
         </nav>
         <div className="min-w-0">
           {err && <p className="mb-2 rounded-md border border-crit/40 bg-crit-bg p-2 text-[12px] text-crit">{err}</p>}
-          {!isAdmin && detectionTabs.includes(tab) && <p className="mb-2 rounded-md border border-line bg-panel-2 p-2 text-[12px] text-fg-3">Read-only: {loginOn ? 'only administrators can change settings.' : <><Link href="/settings?tab=security" className="text-info hover:underline">sign in as admin</Link> to change settings.</>}</p>}
           {tab === 'general' && <General />}
           {tab === 'appearance' && <Appearance />}
-          {tab === 'security' && <Security />}
           {tab === 'notifications' && <Notifications />}
           {tab === 'cameras' && <Section title="Cameras"><p className="text-[13px] text-fg-2">Stores, camera sources and per-camera overrides are managed on the <Link href="/cameras" className="text-info hover:underline">Cameras</Link> page.</p></Section>}
           {tab === 'models' && <Section title="Models"><p className="text-[13px] text-fg-2">Deployment, rollback and registration are in the <Link href="/model-lab" className="text-info hover:underline">Model Lab</Link>; the operating threshold can be applied from the <Link href="/evaluation" className="text-info hover:underline">Evaluation → Threshold lab</Link>.</p></Section>}
           {detectionTabs.includes(tab) && (q.error && !q.data ? <ErrorState error={q.error} onRetry={q.refetch} /> : !draft ? <LoadingState rows={6} /> : (
-            <fieldset disabled={!isAdmin} className="flex flex-col gap-3">
+            <fieldset className="flex flex-col gap-3">
               {tab === 'detection' && <>
                 <Section title="Confidence tiers" hint="weak ≤ candidate ≤ confirmed. Weak detections are logged only; candidates count as temporal hits; confirmation needs the mean hit confidence ≥ confirmed.">
                   <div className="grid gap-4 md:grid-cols-3">
@@ -273,48 +271,6 @@ NOTIFY_MIN_SEVERITY=HIGH
 SMTP_HOST=  SMTP_PORT=587  SMTP_USER=  SMTP_PASSWORD=  ALERT_EMAIL_TO=
 ALERT_WEBHOOK_URL=
 TELEGRAM_BOT_TOKEN=  TELEGRAM_CHAT_ID=`}</pre>
-    </Section>
-  )
-}
-
-function Security() {
-  const { isAdmin, tokenAdmin, loginOn, role, adminLogin, adminLogout, toast } = useApp()
-  const h = useQuery('health', Api.health)
-  const [token, setToken] = useState('')
-  const [busy, setBusy] = useState(false)
-  return (
-    <Section title="Admin access" hint="Configuration changes (cameras, settings, models, labels) require the admin token configured on the server as ADMIN_API_TOKEN. The token is kept only in this browser tab's session storage.">
-      {!loginOn && h.data && h.data.admin_enabled === false && <p className="mb-3 rounded-md border border-warn/40 bg-warn-bg p-2 text-[12px] text-warn">The server has no ADMIN_API_TOKEN configured, so admin functions are disabled.</p>}
-      {loginOn && (
-        <p className="mb-3 rounded-md border border-line bg-panel-2 p-2 text-[12px] text-fg-2">
-          Signed in with an account: your role is <b>{role}</b>.{' '}
-          {role === 'admin' ? 'Admin functions are available to your account.' : 'Configuration changes need an administrator account.'}{' '}
-          The legacy admin token is not used while login is on.
-        </p>
-      )}
-      {loginOn ? null : tokenAdmin ? (
-        <div className="flex items-center justify-between rounded-md border border-line bg-panel-2 p-3">
-          <span className="flex items-center gap-2 text-[13px] text-fg"><Badge tone="exp" dot>admin</Badge> Signed in for this session</span>
-          <Button icon={LogOut} onClick={() => { adminLogout(); toast({ tone: 'info', title: 'Admin session ended' }) }}>Sign out</Button>
-        </div>
-      ) : (
-        <form className="flex max-w-md flex-col gap-2" onSubmit={async (e) => {
-          e.preventDefault()
-          setBusy(true)
-          const ok = await adminLogin(token)
-          setBusy(false)
-          setToken('')
-          toast(ok ? { tone: 'ok', title: 'Admin session started' } : { tone: 'crit', title: 'Invalid admin token' })
-        }}>
-          <Field label="Admin token"><Input type="password" autoComplete="current-password" value={token} onChange={(e) => setToken(e.target.value)} /></Field>
-          <Button type="submit" variant="primary" icon={KeyRound} loading={busy} disabled={!token}>Sign in</Button>
-        </form>
-      )}
-      <ul className="mt-4 list-disc pl-5 text-[12px] text-fg-3">
-        <li>Uploads are validated by type and size on the server and stored under random names.</li>
-        <li>RTSP credentials can be referenced as <span className="font-mono">env:VAR</span> and are masked in every API response.</li>
-        <li>{loginOn ? 'Viewers can only view; operators can also run detections and review alerts; administrators can change the configuration and export data.' : 'Operators without the token can view, review alerts and run detections.'}</li>
-      </ul>
     </Section>
   )
 }

@@ -1,11 +1,11 @@
 'use client'
 
 // Building blocks shared by Image and Video Analysis results: processing status, identity (store / camera) with its
-// warnings, detection status badges, confidence and authenticated downloads. Nothing here recomputes a status: the
+// warnings, detection status badges, confidence and file downloads. Nothing here recomputes a status: the
 // server's values are shown as they are.
 import { useState } from 'react'
 import { AlertTriangle, Download } from 'lucide-react'
-import { downloadAuthed } from '../../api/client'
+import { downloadFile } from '../../api/client'
 import type { Identity } from '../../api/types'
 import { cx } from '../../lib/format'
 import { confidenceText, detectionStatusInfo, fileNameFromPath, processingStatusInfo } from '../../lib/litter'
@@ -82,7 +82,7 @@ export function IdentityBlock({ identity }: { identity: Identity | null | undefi
 
 export interface DownloadItem { label: string; path: string | null | undefined; filename: string }
 
-/** Authenticated downloads (plain links cannot send the bearer token). Missing files are not offered. */
+/** Downloads through fetch (a failure becomes a short message). Missing files are not offered. */
 export function Downloads({ items }: { items: DownloadItem[] }) {
   const { toast } = useApp()
   const [busy, setBusy] = useState<string | null>(null)
@@ -90,7 +90,7 @@ export function Downloads({ items }: { items: DownloadItem[] }) {
   if (!present.length) return <p className="text-[12px] text-fg-3">No files to download.</p>
   const get = async (i: DownloadItem & { path: string }) => {
     setBusy(i.label)
-    try { await downloadAuthed(i.path, fileNameFromPath(i.path, i.filename)) } catch (e) {
+    try { await downloadFile(i.path, fileNameFromPath(i.path, i.filename)) } catch (e) {
       toast({ tone: 'crit', title: 'Download failed', body: (e as Error).message })
     } finally { setBusy(null) }
   }

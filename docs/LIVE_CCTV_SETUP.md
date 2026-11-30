@@ -17,14 +17,13 @@ against the real CP Plus NVR yet — the authorised RTSP details are still requi
 
 ## 2. Configure a camera (Live CCTV page)
 
-1. Sign in as admin (Settings → Security) — all CCTV/scheduler controls need the admin token.
-2. Live CCTV → Camera: **+ New CCTV camera** → enter the details above → **Test Connection**.
+1. Live CCTV → Camera: **+ New CCTV camera** → enter the details above → **Test Connection**.
    It reports `CONNECTED` only after real frames were decoded; otherwise one of: unable to reach NVR,
    network timeout, authentication failed, channel unavailable, RTSP stream unavailable, invalid configuration.
-3. **Save**. The password is written to the gitignored `.env` as `CCTV_<CAMERA_ID>_PASSWORD` —
+2. **Save**. The password is written to the gitignored `.env` as `CCTV_<CAMERA_ID>_PASSWORD` —
    never to the database, API responses, logs or the browser.
-4. Optional: **Connect Live CCTV** for continuous live detection; **Disconnect** stops it.
-5. For outdoor cameras draw the pavement ROI (Detection ROI panel) — litter outside it is ignored.
+3. Optional: **Connect Live CCTV** for continuous live detection; **Disconnect** stops it.
+4. For outdoor cameras draw the pavement ROI (Detection ROI panel) — litter outside it is ignored.
 
 ## 3. Scheduled screenshots (Scheduled screenshots panel)
 
@@ -57,10 +56,8 @@ overlap protection, failure/retry, restart recovery, uniform-without-model and a
 ## 5. Security rules for online deployment
 * Keep the NVR and this AI service inside the office network/VPN; publish only the dashboard/hub.
   No port forwarding of RTSP (554) or of the NVR web UI.
-* Secrets live only in `.env` / the host's secret manager: `ADMIN_API_TOKEN`, `CCTV_*_PASSWORD`.
-  **Set a long random `ADMIN_API_TOKEN` before exposing anything** (an empty value followed by a comment
-  makes the comment text the token).
+* Secrets live only in `.env` / the host's secret manager: `CCTV_*_PASSWORD`.
 * `.env`, `.env.*` and `storage/` (screenshots, alerts, database) are gitignored.
-* Before the dashboard is reachable from the internet, add user logins/roles: today read endpoints
-  (alerts, captures, snapshots) are open to anyone who can reach the API; only changes need the admin token.
+* The app has no login: every page and API route is open to anyone who can reach it. Never expose it to the
+  internet; reach it on the office network / VPN or through an SSH tunnel (`deploy/nginx/yk-cctv.conf`).
 * Set `CORS_ORIGINS` to the dashboard's exact URL and serve the API over HTTPS only.

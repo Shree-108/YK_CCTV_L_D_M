@@ -10,11 +10,19 @@
 | Model | `models\litter_yolo\v3_store_cctv\best.pt` (sha256 `d1de9cb6…862bc6`) | in git; backup in `models\backups\v3_store_cctv_20261012\` |
 | Hardware | 4 GB RAM free recommended, no GPU needed for the demo | detection runs on the CPU |
 
+No account, password or token is needed: the app has no login and opens on the dashboard.
+
+Clone into a **short folder** (for example `C:\yk\ldm`). Analysis output file names are long (about 150 characters
+below `storage\`), and Windows file APIs used by OpenCV stop at 260 characters: under a deep folder (roughly more
+than 110 characters for the project or `LM_STORAGE_DIR`) image analysis fails with "the annotated image could not
+be written".
+
 ```powershell
-cd C:\SHREE\YATRIKART\PROJECTS\YK_CCTV_L_D_M_main\YK_CCTV_L_D_M
+git clone <repository URL> C:\yk\ldm
+cd C:\yk\ldm
 py -m pip install -r requirements.txt
 npm install
-copy .env.example .env          # then edit .env: set ADMIN_API_TOKEN to a long random value
+copy .env.example .env          # optional: every setting has a default
 powershell -ExecutionPolicy Bypass -File deploy\start-ldm.ps1
 ```
 
@@ -24,7 +32,6 @@ powershell -ExecutionPolicy Bypass -File deploy\start-ldm.ps1
 
 | Variable | Purpose |
 |---|---|
-| `ADMIN_API_TOKEN` | enables admin functions; empty = disabled. Generate a random value; never commit it |
 | `CORS_ORIGINS` | every address the UI is opened from (scheme://host:port). `start-ldm` adds its own UI port automatically |
 | `LM_MODELS_DIR`, `LM_STORAGE_DIR`, `LM_DB_PATH` | optional: other folders for model weights / data / database (relative paths = relative to the project) |
 | `LM_START_CAMERAS` | `start-ldm` forces `false` unless `-EnableCameras` is given |
@@ -40,7 +47,7 @@ powershell -ExecutionPolicy Bypass -File deploy\start-ldm.ps1
 | `-BackendPort` | 8000 | API port |
 | `-Dev` | off | `next dev` (hot reload) instead of an optimised production build |
 | `-Rebuild` | off | force a fresh UI build (normally automatic when sources or the API address change) |
-| `-Lan` | off | **disabled until login protection exists**: the script refuses to start, and the API rejects every non-local request. Later (with login, HTTPS and IT approval) it will make the demo reachable from other PCs |
+| `-Lan` | off | binds to this PC's LAN address so other PCs can open the demo. The app has no login: anyone who can reach it can use it, so use it only on a trusted network |
 | `-EnableCameras` | off | keep `LM_START_CAMERAS` from `.env` |
 | `-Python` | auto | explicit python.exe |
 

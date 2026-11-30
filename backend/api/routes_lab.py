@@ -17,8 +17,6 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Reques
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.api.authz import (ADMIN, ADMIN_IF_LOGIN, OPERATOR, VIEWER, message_filter, redact_json, stream_guard,
-                               text_redactor)
 from backend.api.deps import IMAGE_EXTS, get_state, save_upload
 from backend.core.csv_safety import safe_rows
 from backend.database.db import utcnow
@@ -36,14 +34,8 @@ def _ds_call(fn, *a, **kw):
         raise HTTPException(404 if "not found" in str(exc) else 400, str(exc)) from exc
 
 
-# =========================================================================== auth
-@router.get("/auth/check", dependencies=ADMIN)
-def auth_check() -> dict[str, Any]:
-    return {"admin": True}
-
-
 # =========================================================================== system health
-@router.get("/system/health", dependencies=ADMIN_IF_LOGIN)
+@router.get("/system/health")
 def system_health(state: AppState = Depends(get_state)) -> dict[str, Any]:
     import psutil
 
@@ -104,24 +96,20 @@ def system_health(state: AppState = Depends(get_state)) -> dict[str, Any]:
 
 
 # =========================================================================== live event stream (SSE)
-@router.get("/stream", dependencies=VIEWER)
+@router.get("/stream")
 async def stream(request: Request, state: AppState = Depends(get_state)) -> StreamingResponse:
-    """Server-sent events: `summary` every 2 s, `alert` for each new alert, `event` for system events.
-    Ends when the viewer's session ends (the browser then re-checks the login)."""
-    authorized = stream_guard(request)
-    mf = message_filter(request)                           # decided once per connection
+    """Server-sent events: `summary` every 2 s, `alert` for each new alert, `event` for system events."""
 
     async def gen():
         last_alert = (state.db.list_alerts(limit=1)[0] or [{"id": 0}])[0]["id"]
         last_event = (state.db.list_events(limit=1) or [{"id": 0}])[0]["id"]
-        while not await request.is_disconnected() and authorized():
+        while not await request.is_disconnected():
             rows, _ = state.db.list_alerts(limit=20)
             for a in reversed([r for r in rows if r["id"] > last_alert]):
                 last_alert = a["id"]
                 yield f"event: alert\ndata: {json.dumps(_alert_brief(a))}\n\n"
             for e in reversed([e for e in state.db.list_events(limit=20) if e["id"] > last_event]):
                 last_event = e["id"]
-                e = mf.event(e)
                 yield f"event: event\ndata: {json.dumps(e)}\n\n"
             cams = {cid: {"state": w.status.state, "fps": w.status.fps, "inference_ms": w.status.inference_ms,
                           "summary": w.status.summary} for cid, w in state.cameras.workers.items()}
@@ -137,7 +125,7 @@ def _alert_brief(a: dict[str, Any]) -> dict[str, Any]:
 
 
 # =========================================================================== search
-@router.get("/search", dependencies=VIEWER)
+@router.get("/search")
 def search(q: str = Query(..., min_length=1, max_length=80), state: AppState = Depends(get_state)) -> dict[str, Any]:
     ql = q.lower().strip()
     cams = [{"id": c["id"], "name": c["name"], "location": c["location"]} for c in state.db.list_cameras()
@@ -158,7 +146,7 @@ def search(q: str = Query(..., min_length=1, max_length=80), state: AppState = D
 
 
 # =========================================================================== alerts extras
-@router.get("/alerts/{alert_id}/timeline", dependencies=VIEWER)
+@router.get("/alerts/{alert_id}/timeline")
 def alert_timeline(alert_id: int, state: AppState = Depends(get_state)) -> dict[str, Any]:
     a = state.db.get_alert(alert_id)
     if not a:
@@ -180,7 +168,7 @@ def _csv_response(rows: list[dict[str, Any]], name: str) -> StreamingResponse:
                              headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
-@router.get("/export/{table}.csv", dependencies=ADMIN_IF_LOGIN)
+@router.get("/export/{table}.csv")
 def export_csv(table: Literal["alerts", "detections"], start: Optional[str] = None, end: Optional[str] = None,
                camera_id: Optional[str] = None, state: AppState = Depends(get_state)) -> StreamingResponse:
     rows = state.db.export_rows(table, start, end, camera_id)
@@ -191,7 +179,7 @@ def export_csv(table: Literal["alerts", "detections"], start: Optional[str] = No
 
 
 # =========================================================================== cameras extras
-@router.get("/cameras/{cam_id}/live", dependencies=VIEWER)
+@router.get("/cameras/{cam_id}/live")
 def camera_live(cam_id: str, request: Request, since: int = Query(0, ge=0),
                 state: AppState = Depends(get_state)) -> dict[str, Any]:
     """Latest processed frame: raw JPEG (base64) + the detections computed on exactly that frame.
@@ -205,10 +193,10 @@ def camera_live(cam_id: str, request: Request, since: int = Query(0, ge=0),
     return {"camera_id": cam_id, "state": w.status.state, "frame": meta if fresh else None,
             "image": base64.b64encode(raw).decode() if fresh else None,
             "fps": w.status.fps, "inference_ms": w.status.inference_ms,
-            "last_error": message_filter(request).error(w.status.last_error)}
+            "last_error": w.status.last_error}
 
 
-@router.post("/cameras/{cam_id}/restart", dependencies=ADMIN)
+@router.post("/cameras/{cam_id}/restart")
 def restart_camera(cam_id: str, state: AppState = Depends(get_state)) -> dict[str, Any]:
     cam = state.db.get_camera(cam_id)
     if not cam:
@@ -222,17 +210,17 @@ def restart_camera(cam_id: str, state: AppState = Depends(get_state)) -> dict[st
 
 
 # =========================================================================== datasets
-@router.get("/datasets", dependencies=VIEWER)
+@router.get("/datasets")
 def datasets(request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
-    return {"datasets": redact_json(state.datasets.list(), text_redactor(request, state))}
+    return {"datasets": state.datasets.list()}
 
 
-@router.get("/datasets/{name}", dependencies=VIEWER)
+@router.get("/datasets/{name}")
 def dataset_stats(name: str, request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
-    return redact_json(_ds_call(state.datasets.stats, name), text_redactor(request, state))
+    return _ds_call(state.datasets.stats, name)
 
 
-@router.get("/datasets/{name}/images", dependencies=VIEWER)
+@router.get("/datasets/{name}/images")
 def dataset_images(name: str, split: Optional[Literal["train", "val", "test"]] = None,
                    cls: Optional[str] = Query(None, alias="class"),
                    size: Optional[Literal["small", "medium", "large"]] = None,
@@ -242,13 +230,13 @@ def dataset_images(name: str, split: Optional[Literal["train", "val", "test"]] =
     return _ds_call(state.datasets.list_images, name, split, cls, size, status, offset, limit)
 
 
-@router.get("/datasets/{name}/image", dependencies=VIEWER)
+@router.get("/datasets/{name}/image")
 def dataset_image(name: str, id: str, state: AppState = Depends(get_state)) -> FileResponse:
     ref = _ds_call(state.datasets.resolve_image, name, id)
     return FileResponse(ref.path, headers={"Cache-Control": "max-age=300"})
 
 
-@router.get("/datasets/{name}/annotation", dependencies=VIEWER)
+@router.get("/datasets/{name}/annotation")
 def dataset_annotation(name: str, id: str, state: AppState = Depends(get_state)) -> dict[str, Any]:
     d = _ds_call(state.datasets.image_detail, name, id)
     d["reviews"] = state.db.list_reviews(name, id)
@@ -269,7 +257,7 @@ class LabelsIn(BaseModel):
     boxes: list[LabelBox]
 
 
-@router.put("/datasets/{name}/annotation", dependencies=ADMIN)
+@router.put("/datasets/{name}/annotation")
 def save_annotation(name: str, body: LabelsIn, state: AppState = Depends(get_state)) -> dict[str, Any]:
     res = _ds_call(state.datasets.write_labels, name, body.id, [b.model_dump() for b in body.boxes])
     state.db.log_event("info", "dataset", f"labels updated: {name}/{body.id} ({res['objects']} objects)")
@@ -280,29 +268,29 @@ class NewVersion(BaseModel):
     name: str = Field(min_length=1, max_length=64)
 
 
-@router.post("/datasets/{name}/versions", status_code=201, dependencies=ADMIN)
+@router.post("/datasets/{name}/versions", status_code=201)
 def dataset_version(name: str, body: NewVersion, state: AppState = Depends(get_state)) -> dict[str, Any]:
     res = _ds_call(state.datasets.create_version, name, body.name)
     state.db.log_event("info", "dataset", f"dataset version {body.name} created from {name}")
     return res
 
 
-@router.get("/datasets/{name}/export", dependencies=ADMIN)
+@router.get("/datasets/{name}/export")
 def dataset_export(name: str, state: AppState = Depends(get_state)) -> FileResponse:
     p = _ds_call(state.datasets.export_zip, name, state.cfg.storage_dir / "exports")
     return FileResponse(p, media_type="application/zip", filename=p.name)
 
 
 # =========================================================================== experiments
-@router.get("/experiments", dependencies=VIEWER)
+@router.get("/experiments")
 def experiments(request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
-    return {"experiments": redact_json(state.experiments.list(), text_redactor(request, state))}
+    return {"experiments": state.experiments.list()}
 
 
-@router.get("/experiments/{exp_id}", dependencies=VIEWER)
+@router.get("/experiments/{exp_id}")
 def experiment(exp_id: str, request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
     try:
-        return redact_json(state.experiments.detail(exp_id), text_redactor(request, state))
+        return state.experiments.detail(exp_id)
     except KeyError as exc:
         raise HTTPException(404, "Experiment not found") from exc
 
@@ -315,7 +303,7 @@ class RegisterIn(BaseModel):
     notes: str = Field("", max_length=1000)
 
 
-@router.post("/models/register", status_code=201, dependencies=ADMIN)
+@router.post("/models/register", status_code=201)
 def register_model(body: RegisterIn, state: AppState = Depends(get_state)) -> dict[str, Any]:
     """Copy an experiment's weights into a new immutable model version (not activated)."""
     try:
@@ -341,7 +329,7 @@ def register_model(body: RegisterIn, state: AppState = Depends(get_state)) -> di
     return meta
 
 
-@router.get("/experiments/{exp_id}/artifacts/{name}", dependencies=VIEWER)
+@router.get("/experiments/{exp_id}/artifacts/{name}")
 def experiment_artifact(exp_id: str, name: str, state: AppState = Depends(get_state)) -> FileResponse:
     try:
         return FileResponse(state.experiments.artifact(exp_id, name))
@@ -359,7 +347,7 @@ class EvalIn(BaseModel):
     operating_threshold: Optional[float] = Field(None, gt=0, lt=1)
 
 
-@router.post("/evaluations", status_code=202, dependencies=ADMIN_IF_LOGIN)
+@router.post("/evaluations", status_code=202)
 def start_evaluation(body: EvalIn, state: AppState = Depends(get_state)) -> dict[str, Any]:
     _ds_call(state.datasets.path, body.dataset)
     if body.model_version and body.model_version not in {m["version"] for m in state.db.list_models()}:
@@ -369,23 +357,22 @@ def start_evaluation(body: EvalIn, state: AppState = Depends(get_state)) -> dict
     return {"job_id": job, "status_url": f"/api/jobs/{job}"}
 
 
-@router.get("/evaluations", dependencies=VIEWER)
+@router.get("/evaluations")
 def evaluations(request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
-    redact, mf = text_redactor(request, state), message_filter(request)
     out = []
     for j in state.db.list_jobs(500):
         if j["kind"] == "evaluation":
             full = state.db.get_job(j["id"]) or {}
-            out.append({**j, "error": mf.error(j.get("error")), "summary": redact_json(full.get("result"), redact)})
+            out.append({**j, "error": j.get("error"), "summary": full.get("result")})
     return {"evaluations": out}
 
 
-@router.get("/evaluations/{job_id}", dependencies=VIEWER)
+@router.get("/evaluations/{job_id}")
 def evaluation(job_id: str, request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
     p = state.cfg.storage_dir / "evaluations" / f"{job_id}.json"
     if not job_id.replace("_", "").isalnum() or not p.is_file():
         raise HTTPException(404, "Evaluation not found (still running, failed, or unknown id)")
-    return redact_json(json.loads(p.read_text(encoding="utf-8")), text_redactor(request, state))
+    return json.loads(p.read_text(encoding="utf-8"))
 
 
 # =========================================================================== test lab
@@ -438,7 +425,7 @@ def _run_models(state: AppState, img: np.ndarray, versions: list[str], conf: flo
     return out
 
 
-@router.post("/testlab/run", dependencies=OPERATOR)
+@router.post("/testlab/run")
 async def testlab_run(body: TestLabIn, state: AppState = Depends(get_state)) -> dict[str, Any]:
     detail = _ds_call(state.datasets.image_detail, body.dataset, body.image)
     ref = _ds_call(state.datasets.resolve_image, body.dataset, body.image)
@@ -449,7 +436,7 @@ async def testlab_run(body: TestLabIn, state: AppState = Depends(get_state)) -> 
             "ground_truth": detail["ground_truth"], "results": results}
 
 
-@router.post("/testlab/upload", dependencies=OPERATOR)
+@router.post("/testlab/upload")
 async def testlab_upload(file: UploadFile = File(...), versions: str = Form(...),
                          confidence: float = Form(0.25, gt=0, lt=1), image_size: Optional[int] = Form(None),
                          tiling: Literal["auto", "on", "off"] = Form("off"),
@@ -480,7 +467,7 @@ class ReviewIn(BaseModel):
     notes: Optional[str] = Field(None, max_length=500)
 
 
-@router.post("/testlab/reviews", status_code=201, dependencies=OPERATOR)
+@router.post("/testlab/reviews", status_code=201)
 def add_review(body: ReviewIn, state: AppState = Depends(get_state)) -> dict[str, Any]:
     _ds_call(state.datasets.resolve_image, body.dataset, body.image)
     x1, y1, x2, y2 = body.bbox
@@ -497,7 +484,7 @@ def add_review(body: ReviewIn, state: AppState = Depends(get_state)) -> dict[str
 
 
 # =========================================================================== hard examples
-@router.get("/hard-examples", dependencies=VIEWER)
+@router.get("/hard-examples")
 def hard_examples(kind: Optional[str] = None, status: Optional[str] = None, offset: int = Query(0, ge=0),
                   limit: int = Query(48, ge=1, le=200), state: AppState = Depends(get_state)) -> dict[str, Any]:
     rows, total = state.db.list_hard_examples(kind, status, limit, offset)
@@ -510,7 +497,7 @@ class HardUpdate(BaseModel):
     notes: Optional[str] = Field(None, max_length=500)
 
 
-@router.patch("/hard-examples/{hid}", dependencies=OPERATOR)
+@router.patch("/hard-examples/{hid}")
 def update_hard_example(hid: int, body: HardUpdate, state: AppState = Depends(get_state)) -> dict[str, Any]:
     if not state.db.update_hard_example(hid, **body.model_dump(exclude_none=True)):
         raise HTTPException(404, "Hard example not found")

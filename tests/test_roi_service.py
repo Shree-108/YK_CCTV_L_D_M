@@ -18,7 +18,7 @@ from backend.detection.types import Detection, InferenceInfo
 from backend.services import roi_service as rs
 from backend.services.pipeline import StreamPipeline, detect_image
 
-AUTH = {"Authorization": "Bearer test-admin-token"}
+AUTH: dict[str, str] = {}          # the API has no authentication: no credentials are sent
 W, H = 640, 360
 PAVE = (150, 150, 150)
 SHOP = (40, 80, 160)

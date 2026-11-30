@@ -6,15 +6,14 @@ import { Api } from '../../api/endpoints'
 import type { Store } from '../../api/types'
 import { invalidate, useQuery } from '../../hooks/useQuery'
 import { STORE_ID_RE } from '../../lib/litter'
-import { lockedFor, useApp } from '../../stores/app'
+import { useApp } from '../../stores/app'
 import { Button, Input, Panel } from '../../components/ui/primitives'
 import { DataTable } from '../../components/ui/table'
 import { EmptyState, ErrorState, LoadingState } from '../../components/ui/states'
 
-/** Stores list with admin add / rename (POST / PUT /api/stores). Cameras are attached on the camera's own form. */
+/** Stores list with add / rename (POST / PUT /api/stores). Cameras are attached on the camera's own form. */
 export function StoresPanel() {
-  const { isAdmin, role, loginOn, toast } = useApp()
-  const lock = lockedFor('admin', role, loginOn)
+  const { toast } = useApp()
   const q = useQuery('stores:list', Api.stores)
   const [adding, setAdding] = useState(false)
   const [draft, setDraft] = useState({ id: '', name: '' })
@@ -43,7 +42,7 @@ export function StoresPanel() {
 
   return (
     <Panel title="Stores" icon={StoreIcon} subtitle="Every camera can belong to one store; analyses are reported per store" noPad
-      actions={<Button size="sm" icon={Plus} disabled={!isAdmin || adding} title={lock} onClick={() => setAdding(true)}>Add store</Button>}>
+      actions={<Button size="sm" icon={Plus} disabled={adding} onClick={() => setAdding(true)}>Add store</Button>}>
       {adding && (
         <div className="flex flex-wrap items-end gap-2 border-b border-line px-4 py-3">
           <Input className="w-40" value={draft.id} maxLength={64} placeholder="STORE_001" aria-label="Store ID" aria-invalid={!!draft.id && !idOk}
@@ -69,7 +68,7 @@ export function StoresPanel() {
               </span>) : <span className="text-fg">{s.name}</span> },
             { key: 'cams', header: 'Cameras', cell: (s) => s.cameras.length ? <span className="font-mono text-[12px]">{s.cameras.map((c) => c.id).join(', ')}</span> : <span className="text-fg-3">none</span> },
             { key: 'act', header: '', align: 'right', cell: (s) => (
-              <Button size="sm" variant="ghost" icon={Pencil} disabled={!isAdmin || renaming?.id === s.id} title={lock}
+              <Button size="sm" variant="ghost" icon={Pencil} disabled={renaming?.id === s.id}
                 onClick={() => setRenaming({ id: s.id, name: s.name })}>Rename</Button>) },
           ]} />
       )}

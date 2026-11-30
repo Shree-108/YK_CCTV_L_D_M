@@ -21,7 +21,8 @@
 #
 # Never touches application data, never overwrites model weights, never opens ports, never configures Nginx.
 # Both apps listen on 127.0.0.1 only; the public site is the Nginx reverse proxy in deploy/nginx/yk-cctv.conf
-# (http://<server>/ldm and /ldm-api), protected by the app's login (LM_AUTH_MODE=on).
+# (/ldm and /ldm-api). The app has no login: that Nginx site serves the LDM to loopback (SSH tunnel) and
+# private / VPN address ranges only.
 #
 # Usage (as the normal deploy user, NOT root - sudo is used only for apt and the boot service):
 #   git clone https://github.com/Shree-108/YK_CCTV_L_D_M.git ~/yk-cctv-ldm && cd ~/yk-cctv-ldm
@@ -276,17 +277,17 @@ pm2_boot_service
 say "Setup complete$([[ $registered == 1 ]] && echo ' (apps restarted with the rebuilt code)')"
 cat <<EOF
     App dir      : $APP_DIR  (branch $BRANCH @ $(git -C "$APP_DIR" rev-parse --short HEAD))
-    API          : $API_NAME  ->  http://127.0.0.1:$APP_PORT  (one process; public at /ldm-api via Nginx)
-    Dashboard    : $WEB_NAME  ->  http://127.0.0.1:$WEB_PORT/ldm  (public at /ldm via Nginx)
+    API          : $API_NAME  ->  http://127.0.0.1:$APP_PORT  (one process; /ldm-api via Nginx)
+    Dashboard    : $WEB_NAME  ->  http://127.0.0.1:$WEB_PORT/ldm  (/ldm via Nginx)
     Data         : $STORAGE_DIR  (database $DB_PATH)
     Runtimes     : $("$APP_DIR/.venv/bin/python" --version 2>&1), Node $(node --version), pm2 $(pm2 --version)
     Backups      : $BACKUP_DIR  (newest $BACKUP_KEEP kept)
     Boot service : pm2-$(id -un)  ($(systemctl is-enabled --quiet "pm2-$(id -un)" && echo enabled || echo 'not enabled - run pm2 startup'))
     Status/logs  : pm2 list   |   pm2 logs $API_NAME   |   pm2 logs $WEB_NAME
 
-Public access: install the Nginx site once (deploy/nginx/yk-cctv.conf, steps in deploy/SERVER_DEPLOY.md), create the
-admin login once:  .venv/bin/python -m backend.auth add-user admin --role admin
-then browse to http://<server-ip>/ldm
+Access: install the Nginx site once (deploy/nginx/yk-cctv.conf, steps in deploy/SERVER_DEPLOY.md). The LDM has no
+login, so Nginx serves it only to an SSH tunnel and private / VPN ranges:
+  ssh -i <key>.pem -L 8080:127.0.0.1:80 <user>@<server-ip>   then browse to http://localhost:8080/ldm
 Releases: bash deploy/deploy.sh
 EOF
 say "pm2 apps"

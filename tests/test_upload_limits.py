@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from .conftest import V3_VERSION, needs_v3
 
 pytestmark = needs_v3
-AUTH = {"Authorization": "Bearer test-admin-token"}
+AUTH: dict[str, str] = {}          # the API has no authentication: no credentials are sent
 MB = 1024 * 1024
 
 

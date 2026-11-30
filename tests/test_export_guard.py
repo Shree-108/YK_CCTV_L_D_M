@@ -16,7 +16,7 @@ from .conftest import V3_VERSION, needs_v3
 from .test_sampled import write_video
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
-AUTH = {"Authorization": "Bearer test-admin-token"}
+AUTH: dict[str, str] = {}          # the API has no authentication: no credentials are sent
 
 
 def _boom(*_a, **_k):

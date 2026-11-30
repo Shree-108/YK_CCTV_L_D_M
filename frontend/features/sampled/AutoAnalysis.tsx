@@ -5,7 +5,7 @@
 // Logic (validation, duplicate-drop guard, lifecycle, labels) lives in frontend/lib/autoAnalysis.ts (unit-tested).
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Check, CircleSlash, Download, FileText, FileVideo, Info, Layers, Loader2, RotateCcw, ScanSearch, SlidersHorizontal, X } from 'lucide-react'
-import { downloadAuthed, url } from '../../api/client'
+import { downloadFile, url } from '../../api/client'
 import { Api } from '../../api/endpoints'
 import type { SampledFrame, SampledJob, SampledStage } from '../../api/sampledTypes'
 import { invalidate, useQuery } from '../../hooks/useQuery'
@@ -14,7 +14,7 @@ import {
   DEFAULTS_KEY, LIFECYCLE_STEPS, cleanDefaults, createAutoUploader, isTerminal, overallLabel, resultsReady,
   screenshotFacts, stepIndex, validateVideo, type Lifecycle, type UploadDefaults,
 } from '../../lib/autoAnalysis'
-import { lockedFor, useApp } from '../../stores/app'
+import { useApp } from '../../stores/app'
 import { Badge, Button, Field, Input, Panel, type Tone } from '../../components/ui/primitives'
 import { MetricCard } from '../../components/ui/kpi'
 import { EmptyState, ErrorState } from '../../components/ui/states'
@@ -74,8 +74,7 @@ export function LifecycleSteps({ current, stopped }: { current: number; stopped?
 
 // ---------------------------------------------------------------- drop -> upload -> job
 export function AutoUpload({ onJob, onAdvanced }: { onJob: (jobId: string) => void; onAdvanced: () => void }) {
-  const { toast, canOperate, role, loginOn } = useApp()
-  const lock = lockedFor('operator', role, loginOn)
+  const { toast } = useApp()
   const health = useQuery('health', Api.health)
   const [defaults, setDefaults] = useState<UploadDefaults>({ camera_id: '', store_id: '' })
   // per video (not remembered): when the recording started; empty = taken from the video / file name / upload time
@@ -105,7 +104,6 @@ export function AutoUpload({ onJob, onAdvanced }: { onJob: (jobId: string) => vo
   }
 
   const drop = (f: File) => {
-    if (!canOperate) { toast({ tone: 'warn', title: 'Not allowed', body: lock }); return }
     void uploader.current!.drop(f)
   }
   const update = (patch: Partial<UploadDefaults>) => {
@@ -161,8 +159,7 @@ export function AutoUpload({ onJob, onAdvanced }: { onJob: (jobId: string) => vo
 
 // ---------------------------------------------------------------- job: progress + results
 export function AutoJobView({ job, onNew }: { job: SampledJob; onNew: () => void }) {
-  const { toast, canOperate, role, loginOn } = useApp()
-  const lock = lockedFor('operator', role, loginOn)
+  const { toast } = useApp()
   const [cancelling, setCancelling] = useState(false)
   const l = job.lifecycle
   const stopped = l === 'FAILED' || l === 'CANCELLED' ? l : undefined
@@ -176,7 +173,7 @@ export function AutoJobView({ job, onNew }: { job: SampledJob; onNew: () => void
     try { await Api.sampledCancel(job.id); invalidate(`sampled:job:${job.id}`) } catch (e) { toast({ tone: 'crit', title: 'Could not cancel', body: (e as Error).message }) } finally { setCancelling(false) }
   }
   const download = async (path: string, name: string) => {
-    try { await downloadAuthed(path, name) } catch (e) { toast({ tone: 'crit', title: 'Download failed', body: (e as Error).message }) }
+    try { await downloadFile(path, name) } catch (e) { toast({ tone: 'crit', title: 'Download failed', body: (e as Error).message }) }
   }
   return (
     <>
@@ -184,7 +181,7 @@ export function AutoJobView({ job, onNew }: { job: SampledJob; onNew: () => void
         subtitle={[job.store_id && `Store ${job.store_id}`, job.camera_id && `Camera ${job.camera_id}`, job.media && duration(job.media.duration_sec), `started ${dateTime(job.created_at)}`].filter(Boolean).join(' · ')}
         actions={<>
           <Badge tone={LIFECYCLE_TONE[l]} dot>{l.replace(/_/g, ' ')}</Badge>
-          {!isTerminal(l) && <Button size="sm" variant="ghost" icon={X} loading={cancelling} disabled={!canOperate} title={lock} onClick={cancel}>Cancel</Button>}
+          {!isTerminal(l) && <Button size="sm" variant="ghost" icon={X} loading={cancelling} onClick={cancel}>Cancel</Button>}
           <Button size="sm" icon={RotateCcw} onClick={onNew}>Analyse another video</Button>
         </>}>
         <div className="flex flex-col gap-3">

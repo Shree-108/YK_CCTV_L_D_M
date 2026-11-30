@@ -10,7 +10,7 @@ import { ArrowLeft, ArrowRight, PenSquare, Tags, Trash2, Undo2 } from 'lucide-re
 import { LabelingApi, REVIEW_LABELS, type LabelItem, type LabelQueue, type ReviewLabel } from '../../api/labeling'
 import { invalidate, useQuery } from '../../hooks/useQuery'
 import { cx } from '../../lib/format'
-import { lockedFor, useApp } from '../../stores/app'
+import { useApp } from '../../stores/app'
 import { Badge, Button, PageHeader, Panel, Select } from '../../components/ui/primitives'
 import { EmptyState, ErrorState } from '../../components/ui/states'
 
@@ -21,8 +21,7 @@ type Undo = { target: string; prev: string; index: number }
 export default function LabelingPage() {
   const params = useSearchParams()
   const router = useRouter()
-  const { toast, canOperate, role, loginOn } = useApp()
-  const lock = lockedFor('operator', role, loginOn)
+  const { toast } = useApp()
   const sessions = useQuery('labeling:videos', LabelingApi.videos)
   const video = params.get('video') ?? sessions.data?.videos[0]?.video_id ?? null
   const q = useQuery(video ? `labeling:queue:${video}` : null, () => LabelingApi.queue(video!))
@@ -52,7 +51,7 @@ export default function LabelingPage() {
 
   const save = useCallback(async (label: ReviewLabel | '', index = i, trueClass?: string) => {
     const it = items[index]
-    if (!video || !it || !canOperate) return
+    if (!video || !it) return
     setSaving(it.group_id)
     try {
       await LabelingApi.label(video, it.group_id, label, true, trueClass)
@@ -62,7 +61,7 @@ export default function LabelingPage() {
     } catch (e) {
       toast({ tone: 'crit', title: 'Not saved', body: (e as Error).message })
     } finally { setSaving(null) }
-  }, [items, i, video, canOperate, toast])
+  }, [items, i, video, toast])
 
   const doUndo = useCallback(async () => {
     const last = undo[undo.length - 1]
@@ -147,7 +146,7 @@ export default function LabelingPage() {
                   </div>
                   <div className="grid grid-cols-3 gap-1.5">
                     {REVIEW_LABELS.map((l, k) => (
-                      <Button key={l} size="sm" variant={cur.label === l ? 'primary' : 'ghost'} disabled={!canOperate} title={lock}
+                      <Button key={l} size="sm" variant={cur.label === l ? 'primary' : 'ghost'}
                         onClick={() => void save(l)}><span className="mr-1 font-mono text-fg-3">{k + 1}</span>{l}</Button>
                     ))}
                   </div>
@@ -163,7 +162,7 @@ export default function LabelingPage() {
                     <Button size="sm" variant="ghost" icon={ArrowLeft} onClick={() => setI((n) => Math.max(0, n - 1))}>Prev</Button>
                     <Button size="sm" variant="ghost" icon={ArrowRight} onClick={() => setI((n) => Math.min(items.length - 1, n + 1))}>Skip</Button>
                     <Button size="sm" variant="ghost" icon={Undo2} disabled={!undo.length} onClick={() => void doUndo()}>Undo</Button>
-                    <Button size="sm" variant={draw ? 'primary' : 'ghost'} icon={PenSquare} disabled={!canOperate} title={lock} onClick={() => setDraw((d) => !d)}>Draw missed box</Button>
+                    <Button size="sm" variant={draw ? 'primary' : 'ghost'} icon={PenSquare} onClick={() => setDraw((d) => !d)}>Draw missed box</Button>
                   </div>
                   <p className="text-[11px] text-fg-3">Keys: 1–6 label · S/Space skip · Z/Backspace undo · ←/→ move · D draw (Esc ends). Every key is saved at once.</p>
                 </div>

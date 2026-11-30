@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 from .conftest import V3_CLASSES, V3_VERSION, needs_v3
 
 pytestmark = needs_v3
-AUTH = {"Authorization": "Bearer test-admin-token"}
+AUTH: dict[str, str] = {}          # the API has no authentication: no credentials are sent
 DS = "synthetic_v3"
 # (split, boxes as (class_id, x, y, w, h) in pixels on a 640x480 frame)
 LABELLED = [
@@ -176,8 +176,7 @@ def test_experiments_health_search_export(client):
     assert client.get("/api/search", params={"q": "v3"}).json()["models"]
     csv = client.get("/api/export/alerts.csv")
     assert csv.status_code == 200 and csv.headers["content-type"].startswith("text/csv")
-    assert client.get("/api/auth/check").status_code == 401
-    assert client.get("/api/auth/check", headers=AUTH).json() == {"admin": True}
+    assert client.get("/api/auth/check").status_code == 404            # authentication removed
 
 
 def test_alert_notes_and_timeline(client, litter_image):

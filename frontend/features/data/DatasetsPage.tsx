@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import { AlertTriangle, Copy, Database, Download, FolderOpen, GitCompare, ImageIcon } from 'lucide-react'
-import { downloadAuthed, url } from '../../api/client'
+import { downloadFile, url } from '../../api/client'
 import { Api } from '../../api/endpoints'
 import type { DatasetImage, DatasetStats, DatasetSummary } from '../../api/types'
 import { invalidate, useQuery } from '../../hooks/useQuery'
@@ -27,7 +27,6 @@ export default function DatasetsPage() {
   const name = params.get('name') ?? list.data?.datasets[0]?.name ?? null
   const [tab, setTab] = useState<Tab>('overview')
   const [versionOf, setVersionOf] = useState<string | null>(null)
-  const { isAdmin } = useApp()
   const stats = useQuery(name ? `dataset:${name}` : null, () => Api.dataset(name!))
 
   return (
@@ -40,7 +39,7 @@ export default function DatasetsPage() {
           <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
             {list.data.datasets.map((d) => (
               <DatasetCard key={d.name} d={d} active={d.name === name} onOpen={() => router.replace(`/datasets?name=${encodeURIComponent(d.name)}`)}
-                onVersion={isAdmin ? () => setVersionOf(d.name) : undefined} />
+                onVersion={() => setVersionOf(d.name)} />
             ))}
           </div>
           {name && (
@@ -66,7 +65,7 @@ export default function DatasetsPage() {
   )
 }
 
-function DatasetCard({ d, active, onOpen, onVersion }: { d: DatasetSummary; active: boolean; onOpen: () => void; onVersion?: () => void }) {
+function DatasetCard({ d, active, onOpen, onVersion }: { d: DatasetSummary; active: boolean; onOpen: () => void; onVersion: () => void }) {
   const issues = Object.entries(d.issue_counts ?? {}).filter(([k]) => k !== 'tiny_object' && k !== 'class_without_labels').reduce((a, [, v]) => a + v, 0)
   const synthetic = /synthetic/i.test(d.readme ?? '')
   return (
@@ -91,21 +90,21 @@ function DatasetCard({ d, active, onOpen, onVersion }: { d: DatasetSummary; acti
       )}
       <div className="mt-auto flex gap-1 border-t border-line p-2">
         <Button size="sm" icon={FolderOpen} onClick={onOpen}>Open</Button>
-        <Button size="sm" variant="ghost" icon={Copy} disabled={!onVersion} title={!onVersion ? 'Admin sign-in required' : 'Copy into a new version'} onClick={onVersion}>New version</Button>
-        <ExportButton name={d.name} enabled={!!onVersion} />
+        <Button size="sm" variant="ghost" icon={Copy} title="Copy into a new version" onClick={onVersion}>New version</Button>
+        <ExportButton name={d.name} />
       </div>
     </section>
   )
 }
 
-function ExportButton({ name, enabled }: { name: string; enabled: boolean }) {
+function ExportButton({ name }: { name: string }) {
   const { toast } = useApp()
   const [busy, setBusy] = useState(false)
   return (
-    <Button size="sm" variant="ghost" icon={Download} disabled={!enabled} loading={busy} title={!enabled ? 'Admin sign-in required' : 'Download as ZIP'}
+    <Button size="sm" variant="ghost" icon={Download} loading={busy} title="Download as ZIP"
       onClick={async () => {
         setBusy(true)
-        try { await downloadAuthed(`/api/datasets/${encodeURIComponent(name)}/export`, `${name}.zip`) }
+        try { await downloadFile(`/api/datasets/${encodeURIComponent(name)}/export`, `${name}.zip`) }
         catch (e) { toast({ tone: 'crit', title: 'Export failed', body: (e as Error).message }) }
         finally { setBusy(false) }
       }}>Export</Button>

@@ -29,7 +29,7 @@ const GUIDES: { href: string; title: string; icon: LucideIcon; steps: string[] }
     'New alerts appear under the New tab, highest priority first when sorted.',
     'Open an alert to see the evidence snapshot, crop and observation timeline.',
     'Acknowledge, Resolve or Reject (false positive); add operator notes if needed.',
-    'Export the filtered list with Export CSV (administrators only when sign-in is enabled).',
+    'Export the filtered list with Export CSV.',
   ] },
 ]
 

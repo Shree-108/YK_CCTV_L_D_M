@@ -11,6 +11,13 @@ const nextConfig = {
     const api = (process.env.LDM_API_ORIGIN || 'http://127.0.0.1:8000').replace(/\/$/, '')
     return [{ source: '/ldm-api/:path*', destination: `${api}/:path*`, basePath: false }]
   },
+  experimental: {
+    // The /ldm-api rewrite above forwards request bodies through Next.js, which silently cuts them at this limit
+    // (default 10 MB). A cut video upload reaches FastAPI incomplete and the browser gets HTTP 500, so allow the
+    // API's own video limit (MAX_VIDEO_UPLOAD_MB, default 500) plus room for the other multipart form fields.
+    // The API still enforces the real limit. Nginx does not use this path (it sends /ldm-api/ straight to the API).
+    proxyClientMaxBodySize: `${(Number(process.env.MAX_VIDEO_UPLOAD_MB) || 500) + 5}mb`,
+  },
   typescript: {
     ignoreBuildErrors: false,
   },

@@ -6,12 +6,12 @@ import { useEffect, useState } from 'react'
 import {
   BarChart3, CalendarDays, CheckCircle2, Clock, Download, FileSpreadsheet, FileVideo, History, Images, ScanSearch, Trash2, XCircle,
 } from 'lucide-react'
-import { downloadAuthed, url } from '../../api/client'
+import { downloadFile, url } from '../../api/client'
 import { Api } from '../../api/endpoints'
 import type { SampledAnalysisRow, SampledDetectionRow, SampledHourlyRow } from '../../api/sampledTypes'
 import { useQuery } from '../../hooks/useQuery'
 import { dateTime, dayEndIso, dayStartIso, duration, num, pct } from '../../lib/format'
-import { lockedFor, useApp } from '../../stores/app'
+import { useApp } from '../../stores/app'
 import { Badge, Button, Field, Input, PageHeader, Panel, Segmented, Select, Tabs } from '../../components/ui/primitives'
 import { BarList } from '../../components/ui/charts'
 import { KpiCard, MetricCard } from '../../components/ui/kpi'
@@ -99,14 +99,13 @@ export default function ResultsDashboard() {
 
 // ---------------------------------------------------------------- D
 function MonthlyReports({ months, rules, categories }: { months?: { completion: string[]; recording: string[] }; rules?: { completion: string; recording: string }; categories?: Record<string, number> }) {
-  const { role, loginOn, toast } = useApp()
+  const { toast } = useApp()
   const [by, setBy] = useState<'completion' | 'recording'>('completion')
   const list = months?.[by] ?? []
   const [month, setMonth] = useState('')
   useEffect(() => { if (!list.includes(month)) setMonth(list[0] ?? '') }, [by, list.join()]) // eslint-disable-line react-hooks/exhaustive-deps
   const q = useQuery(month ? `sampled:month:${month}:${by}` : null, () => Api.sampledMonth(month, by))
   const [busy, setBusy] = useState(false)
-  const locked = loginOn ? lockedFor('admin', role, loginOn) : undefined
   return (
     <Panel title="D · Monthly reports" icon={CalendarDays} subtitle={rules?.[by]}
       actions={<>
@@ -114,8 +113,8 @@ function MonthlyReports({ months, rules, categories }: { months?: { completion: 
         <Select aria-label="Month" value={month} onChange={(e) => setMonth(e.target.value)} className="h-7 w-32" disabled={!list.length}>
           {list.length ? list.map((m) => <option key={m}>{m}</option>) : <option value="">—</option>}
         </Select>
-        <Button size="sm" icon={Download} disabled={!month || !!locked} title={locked ?? 'Download this month as CSV'} loading={busy}
-          onClick={async () => { setBusy(true); try { await downloadAuthed(`/api/sampled/reports/months/${month}.csv?by=${by}`, `litter_report_${month}${by === 'recording' ? '_by_recording_date' : ''}.csv`) } catch (e) { toast({ tone: 'crit', title: 'Download failed', body: (e as Error).message }) } finally { setBusy(false) } }}>
+        <Button size="sm" icon={Download} disabled={!month} title='Download this month as CSV' loading={busy}
+          onClick={async () => { setBusy(true); try { await downloadFile(`/api/sampled/reports/months/${month}.csv?by=${by}`, `litter_report_${month}${by === 'recording' ? '_by_recording_date' : ''}.csv`) } catch (e) { toast({ tone: 'crit', title: 'Download failed', body: (e as Error).message }) } finally { setBusy(false) } }}>
           Month CSV
         </Button>
       </>}>

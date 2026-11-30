@@ -305,7 +305,7 @@ def security(cfg: AppConfig, ingest_dir: Path) -> dict[str, Any]:
     except OSError:
         tracked = None
     return {"logs_scanned": len(logs), "secret_leaks": hits, "env_tracked_by_git": tracked,
-            "admin_token_set": bool(cfg.admin_token), "api_bind_note": "deploy/start-ldm.ps1 binds 127.0.0.1 unless -Lan"}
+            "api_bind_note": "deploy/start-ldm.ps1 binds 127.0.0.1 unless -Lan (the app has no login)"}
 
 
 def retrain_decision(q: dict[str, Any], reg: dict[str, Any], min_n: int, target: float) -> dict[str, Any]:
@@ -397,7 +397,7 @@ def markdown(m: dict[str, Any]) -> str:
             L.append(f"| {k} | {v['files']} | {v['size_mb']} | {v['oldest_days']} | {v['proposed_retention_days']} | {v['older_than_policy']} |")
     L += [f"", f"- Database: {rt['database']}", "", "## 6. Security checks", "",
           f"- Logs scanned: {sc['logs_scanned']}; leaks: {sc['secret_leaks'] or 'none'}; .env tracked by git: {sc['env_tracked_by_git']}; "
-          f"admin token set: {sc['admin_token_set']}; {sc['api_bind_note']}", ""]
+          f"{sc['api_bind_note']}", ""]
     return "\n".join(L) + "\n"
 
 

@@ -17,12 +17,12 @@ with tracking, temporal confirmation, deduplicated alerts, snapshots, and a REST
 | M1 | Backend: YOLO engine, tiling, filters/ROI, tracking, temporal confirmation, alerts/dedup/snapshots, DB, cameras + reconnect, API, tests | **done** |
 | M2 | Frontend pages wired to the real API (dashboard, image/video analysis, alerts, history, analytics, reports/CSV, cameras, models, settings) | **done** (browser walkthrough 2026-11-13: 17/17 steps) |
 | M3 | Dataset tools, evaluation, threshold sweep, hard examples, model deploy/rollback | tools **done**; **no labelled real evaluation data yet** (0/215 workspace frames labelled) |
-| M4 | Login (`LM_AUTH_MODE=on`, default), retention/cleanup, notifications hardening | login **done**; retention cleanup and video-job cancellation **not implemented** |
+| M4 | Retention/cleanup, notifications hardening | retention cleanup and video-job cancellation **not implemented**. The app has no login (removed 2026-11-30): access is limited at network level |
 
 ## Quick start
 ```bash
 pip install -r requirements.txt
-cp .env.example .env              # set ADMIN_API_TOKEN
+cp .env.example .env              # optional: every setting has a default
 ```
 **Run the project:** `deploy\start-ldm.cmd` (API :8000 + UI :3010, cameras off), stop with `deploy\stop-ldm.cmd`
 (details: `deploy/README.md`, `deploy/SETUP.md`, `deploy/TROUBLESHOOTING.md`). That is the only step: on the first run
@@ -32,7 +32,7 @@ Backend only: `uvicorn backend.main:app --host 127.0.0.1 --port 8000`.
 
 **Demo instance (separate data):** `deploy\start-ldm-demo.ps1` / `deploy\stop-ldm-demo.ps1` (API :8100 + UI :3110). It uses its
 own database, storage, dataset folder and a verified copy of the model outside the project, does not read `.env` (no
-notification or camera credentials, separate demo admin token), and checks on stop that production `storage/`, `dataset/`,
+notification or camera credentials), and checks on stop that production `storage/`, `dataset/`,
 `models/` and `.env` are unchanged. Guide: `deploy/DEMO_ENVIRONMENT.md`. Use it for demonstrations and test uploads:
 uploads to the normal instance become real alerts in `storage/litter_monitor.db`.
 
@@ -45,15 +45,13 @@ current `v3_store_cctv` model and a synthetic fixture (`tests/fixtures/v3/`); up
 and 1 clean-frame test that waits for human-verified litter-free CCTV frames in `tests/fixtures/clean/` (kept out of Git).
 Frontend: `npm run test:frontend` (17 tests; 13 on 2026-11-13) and `node node_modules/typescript/bin/tsc --noEmit` (0 errors).
 
-**Access and login.** The apps bind to `127.0.0.1`; on the server, Nginx publishes the dashboard at `/ldm` and the
-API at `/ldm-api` on one address (`deploy/nginx/yk-cctv.conf`, `deploy/SERVER_DEPLOY.md`). Login is on by default
-(`LM_AUTH_MODE=on`): unauthenticated API calls get 401, a role that is too low gets 403. Create the admin with
-`python -m backend.auth add-user admin --role admin`. `LM_AUTH_MODE=off` exists for automated tests only.
-
-**Report downloads are admin-only when login is on (by design).** With `LM_AUTH_MODE=on`, an operator can upload
-images and videos, start analyses and view all results in the browser, but downloading reports (the alerts/detections
-CSV export, the four-screenshot report CSVs, the monthly and all-time report CSVs, and any JSON report download) needs
-an admin account (`ADMIN_IF_LOGIN` in `backend/api/authz.py`).
+**Access (no login).** The application has no sign-in, accounts, roles or API tokens: the dashboard opens directly and
+every API route is open to whoever can reach it. Access is therefore limited at network level, never by the app:
+the apps bind to `127.0.0.1` (the Windows scripts open other PCs only with `-Lan`, for a trusted network); on the
+server, Nginx serves the dashboard at `/ldm` and the API at `/ldm-api` to loopback (SSH tunnel) and private / VPN
+address ranges only, every other address gets 403 (`deploy/nginx/yk-cctv.conf`, `deploy/SERVER_DEPLOY.md`).
+Independent of login, the API still validates uploads (type, size, random names), masks camera credentials in every
+response and refuses state-changing requests whose browser `Origin` is not the app's own or listed in `CORS_ORIGINS`.
 
 Interactive API docs (`/docs`, `/redoc`, `/openapi.json`) are **off by default**. For local development set
 `LM_ENABLE_API_DOCS=true` in `.env`; keep them off on a public server.
@@ -78,7 +76,7 @@ Code layout:
 ```
 backend/
   main.py                FastAPI app factory
-  api/                   routes.py (REST), deps.py (admin auth, safe uploads)
+  api/                   routes.py (REST), deps.py (safe uploads)
   core/                  config.py (env), settings.py (runtime settings, pydantic), class_metadata.json (25 classes)
   detection/             engine.py (YOLO + device + tiling), tiling.py, filters.py (tiers/ROI/size), types.py
   tracking/              tracker.py (tracking + temporal confirmation)
@@ -175,8 +173,8 @@ each dismissal is logged in `alert_dismissals` with copies of the crop and full 
 |---|---|---|
 | GET | /api/health | model, device, cameras, CPU/RAM/GPU, hardware recommendation |
 | GET | /api/summary | live counters: confirmed litter, raw, rejected, active tracks, new alerts |
-| GET/POST | /api/cameras | POST = admin |
-| GET/PUT/DELETE | /api/cameras/{id} | PUT/DELETE = admin |
+| GET/POST | /api/cameras | |
+| GET/PUT/DELETE | /api/cameras/{id} | |
 | GET | /api/cameras/{id}/frame.jpg, /stream | latest annotated frame / MJPEG |
 | GET | /api/detections | filters: camera_id, status, job_id, start, end |
 | POST | /api/detect/image | multipart `file`, `camera_id`; returns detections + annotated JPEG (base64) |
@@ -185,13 +183,12 @@ each dismissal is logged in `alert_dismissals` with copies of the crop and full 
 | PATCH | /api/alerts/{id} | status: new / acknowledged / resolved / false_positive |
 | GET | /api/alerts/{id}/snapshot?kind=full\|crop | |
 | GET | /api/analytics | by camera/class/hour/day/severity, detections by status, rejection reasons, confidence histogram |
-| GET | /api/models · POST /api/models/activate | activate = admin; failed load keeps the previous model |
-| GET | /api/settings · PUT /api/settings | PUT = admin, partial update, validated |
+| GET | /api/models · POST /api/models/activate | failed load keeps the previous model |
+| GET | /api/settings · PUT /api/settings | PUT: partial update, validated |
 | GET | /api/events, /api/jobs, /api/classes | |
 
-Admin endpoints need `Authorization: Bearer $ADMIN_API_TOKEN` (or an admin session when login is on). If no token is
-configured they are disabled (503). Also available: `/api/export/{alerts,detections}.csv`, `/api/stream` (SSE),
-`/api/sampled/*` (four-screenshot analysis + CSV), `/api/auth/*` (login), and the dataset / evaluation / test-lab routes
+No route needs credentials. Also available: `/api/export/{alerts,detections}.csv`, `/api/stream` (SSE),
+`/api/sampled/*` (four-screenshot analysis + CSV), and the dataset / evaluation / test-lab routes
 in `backend/api/routes_lab.py`. There is no per-video-job CSV (job outputs are JSON) and no video-job cancellation.
 
 ## Known limitations (2026-11-13)

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from .conftest import V3_VERSION, iou, needs_v3
 
 pytestmark = needs_v3
-AUTH = {"Authorization": "Bearer test-admin-token"}
+AUTH: dict[str, str] = {}          # the API has no authentication: no credentials are sent
 
 
 @pytest.fixture
@@ -35,7 +35,6 @@ def sched(client, cam_id):
 
 
 def test_capture_now_saves_original_annotated_and_results(client, cam):
-    assert client.post(f"/api/schedule/{cam}/capture-now").status_code == 401          # controls are admin-only
     r = client.post(f"/api/schedule/{cam}/capture-now", headers=AUTH)
     assert r.status_code == 200, r.text
     c = r.json()["capture"]

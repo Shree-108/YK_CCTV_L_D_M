@@ -1,5 +1,5 @@
-"""REST API (JSON). Every route declares its permission (backend/api/authz.py): PUBLIC, VIEWER, OPERATOR, ADMIN or
-ADMIN_IF_LOGIN. With login off (the default) only ADMIN routes need the ADMIN_API_TOKEN bearer token, as before."""
+"""REST API (JSON). No route needs credentials: the application has no login; access is limited at network level
+(deploy/nginx/yk-cctv.conf)."""
 from __future__ import annotations
 
 import asyncio
@@ -9,16 +9,14 @@ import json
 import re
 import time
 from pathlib import Path
-from typing import Any, Callable, Literal, Optional
+from typing import Any, Literal, Optional
 
 import cv2
 import numpy as np
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from backend.api.authz import (ADMIN, actor_of, ADMIN_IF_LOGIN, OPERATOR, PUBLIC, VIEWER, full_details, login_enabled,
-                               message_filter, optional_principal, require_admin_here, stream_guard)
 from backend.api.deps import IMAGE_EXTS, VIDEO_EXTS, check_camera_id, get_state, safe_display_name, save_upload
 from backend.cameras import cctv
 from backend.cameras.manager import camera_source, mask_source, open_capture
@@ -100,35 +98,19 @@ class ActivateModel(BaseModel):
 
 
 # =========================================================================== helpers
-def _source_summary(src: str) -> str:
-    """What a non-admin may see of a camera source: its kind, never host names, user names, paths or env names."""
-    if src.startswith("cctv:"):
-        return src                                        # "cctv:<camera id>" - no infrastructure detail
-    if "://" in src:
-        return src.split("://", 1)[0].lower() + "://(hidden)"
-    if src.startswith("env:"):
-        return "env:(hidden)"
-    return "webcam" if src.isdigit() else "file:(hidden)"
-
-
-def _camera_out(state: AppState, cam: dict[str, Any], full: bool = True,
-                redact: Callable[[Optional[str]], Optional[str]] = lambda t: t) -> dict[str, Any]:
-    """``full=False`` (a non-admin with login on): no NVR host/username, RTSP URL or source location, and
-    ``redact`` (MessageFilter.error) applied to the camera's last error."""
+def _camera_out(state: AppState, cam: dict[str, Any]) -> dict[str, Any]:
+    """A camera as the API returns it: source and RTSP URL masked (never a password)."""
     out = {**cam, "source": mask_source(cam["source"])}
     configured = bool(cctv.is_cctv(cam) and cam.get("rtsp", {}).get("host"))
     out["rtsp_configured"] = configured
-    if not full:
-        out["source"] = _source_summary(cam["source"])
-        out.pop("rtsp", None)
-    elif configured:
+    if configured:
         cfg = cctv.RtspConfig.model_validate(cam["rtsp"])
         out["rtsp_url"] = cctv.display_url(cfg)          # masked: never contains the password
         out["has_password"] = cctv.has_password(cam["id"])
     store = ls.get_store(state.db, cam["store_id"]) if cam.get("store_id") else None
     out["store_name"] = store["name"] if store else None
     st = state.cameras.status(cam["id"])
-    out["status"] = ({"state": st.state, "fps": st.fps, "inference_ms": st.inference_ms, "last_error": redact(st.last_error),
+    out["status"] = ({"state": st.state, "fps": st.fps, "inference_ms": st.inference_ms, "last_error": st.last_error,
                       "reconnects": st.reconnects, "frames_processed": st.frames_processed,
                       "frames_dropped": st.frames_dropped, "summary": st.summary, "resolution": st.resolution,
                      "capture_fps": st.capture_fps, "frames_captured": st.frames_captured,
@@ -175,27 +157,11 @@ def _system_usage(state: AppState) -> dict[str, Any]:
 
 
 # =========================================================================== health / system
-@router.get("/health", dependencies=PUBLIC)
+@router.get("/health")
 def health(request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
-    """Liveness for everyone. With login on: anonymous callers get the status alone; signed-in non-admins what the
-    dashboard shows (model version, camera counts) without file paths, host usage or configuration; admins all."""
+    """Liveness, model, camera counts, host usage and upload limits."""
     eng = state.engine
     workers = state.cameras.workers
-    if login_enabled(request) and optional_principal(request) is None:
-        return {"status": "ok" if eng else "degraded", "time": utcnow()}
-    if not full_details(request):
-        return {
-            "status": "ok" if eng else "degraded",
-            "time": utcnow(),
-            "model": ({"version": eng.version, "device": eng.device, "classes": eng.class_names,
-                       "train_imgsz": eng.train_imgsz} if eng else None),
-            "model_error": "The detection model could not be loaded (details for administrators)"
-                           if state.engine_error else None,
-            "cameras": {"configured": len(state.db.list_cameras()), "running": len(workers),
-                        "online": sum(1 for w in workers.values() if w.status.state == "online")},
-            "notifications": state.notifier.status(),
-            "limits": _upload_limits(state),
-        }
     return {
         "status": "ok" if eng else "degraded",
         "time": utcnow(),
@@ -205,7 +171,6 @@ def health(request: Request, state: AppState = Depends(get_state)) -> dict[str, 
         "model_error": state.engine_error,
         "cameras": {"configured": len(state.db.list_cameras()), "running": len(workers),
                     "online": sum(1 for w in workers.values() if w.status.state == "online")},
-        "admin_enabled": bool(state.cfg.admin_token),
         "notifications": state.notifier.status(),
         "system": _system_usage(state),
         "hardware": state.hardware,
@@ -218,7 +183,7 @@ def _upload_limits(state: AppState) -> dict[str, Any]:
     return {"max_video_mb": state.cfg.max_video_mb, "video_extensions": sorted(VIDEO_EXTS)}
 
 
-@router.get("/classes", dependencies=VIEWER)
+@router.get("/classes")
 def classes(state: AppState = Depends(get_state)) -> dict[str, Any]:
     model_classes = state.engine.class_names if state.engine else []
     all_names = list(dict.fromkeys(model_classes + list(state.meta.classes)))
@@ -227,7 +192,7 @@ def classes(state: AppState = Depends(get_state)) -> dict[str, Any]:
                          "in_active_model": n in model_classes} for n in all_names]}
 
 
-@router.get("/summary", dependencies=VIEWER)
+@router.get("/summary")
 def summary(state: AppState = Depends(get_state)) -> dict[str, Any]:
     """Live control-room summary aggregated over running cameras (real counters only)."""
     agg: dict[str, int] = {}
@@ -242,26 +207,24 @@ def summary(state: AppState = Depends(get_state)) -> dict[str, Any]:
                         for cid, w in state.cameras.workers.items()]}
 
 
-@router.get("/events", dependencies=VIEWER)
+@router.get("/events")
 def system_events(request: Request, limit: int = Query(100, ge=1, le=1000), camera_id: Optional[str] = None,
                   state: AppState = Depends(get_state)) -> dict[str, Any]:
-    mf = message_filter(request)
-    return {"events": [mf.event(e) for e in state.db.list_events(limit, camera_id)]}
+    return {"events": [e for e in state.db.list_events(limit, camera_id)]}
 
 
 # =========================================================================== cameras
-@router.get("/cameras", dependencies=VIEWER)
+@router.get("/cameras")
 def list_cameras(request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
-    full, mf = full_details(request), message_filter(request)
-    return {"cameras": [_camera_out(state, c, full, mf.error) for c in state.db.list_cameras()]}
+    return {"cameras": [_camera_out(state, c) for c in state.db.list_cameras()]}
 
 
-@router.get("/cameras/{cam_id}", dependencies=VIEWER)
+@router.get("/cameras/{cam_id}")
 def get_camera(cam_id: str, request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
     cam = state.db.get_camera(cam_id)
     if not cam:
         raise HTTPException(404, "Camera not found")
-    return _camera_out(state, cam, full_details(request), message_filter(request).error)
+    return _camera_out(state, cam)
 
 
 def _check_store(state: AppState, store_id: Optional[str]) -> Optional[str]:
@@ -272,7 +235,7 @@ def _check_store(state: AppState, store_id: Optional[str]) -> Optional[str]:
     return store_id
 
 
-@router.post("/cameras", status_code=201, dependencies=ADMIN)
+@router.post("/cameras", status_code=201)
 def create_camera(body: CameraIn, request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
     if state.db.get_camera(body.id):
         raise HTTPException(409, f"Camera {body.id} already exists")
@@ -285,7 +248,7 @@ def create_camera(body: CameraIn, request: Request, state: AppState = Depends(ge
     return _camera_out(state, cam)  # type: ignore[arg-type]
 
 
-@router.put("/cameras/{cam_id}", dependencies=ADMIN)
+@router.put("/cameras/{cam_id}")
 def update_camera(cam_id: str, body: CameraUpdate, request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
     cam = state.db.get_camera(cam_id)
     if not cam:
@@ -301,7 +264,7 @@ def update_camera(cam_id: str, body: CameraUpdate, request: Request, state: AppS
     return _camera_out(state, cam)
 
 
-@router.delete("/cameras/{cam_id}", dependencies=ADMIN)
+@router.delete("/cameras/{cam_id}")
 def delete_camera(cam_id: str, state: AppState = Depends(get_state)) -> dict[str, Any]:
     if not state.db.delete_camera(cam_id):
         raise HTTPException(404, "Camera not found")
@@ -310,12 +273,10 @@ def delete_camera(cam_id: str, state: AppState = Depends(get_state)) -> dict[str
     return {"deleted": cam_id}
 
 
-@router.get("/cameras/{cam_id}/frame.jpg", dependencies=VIEWER)
-def camera_frame(cam_id: str, request: Request, raw: bool = False, authorization: Optional[str] = Header(default=None),
-                 x_admin_token: Optional[str] = Header(default=None), state: AppState = Depends(get_state)) -> Response:
+@router.get("/cameras/{cam_id}/frame.jpg")
+def camera_frame(cam_id: str, request: Request, raw: bool = False, state: AppState = Depends(get_state)) -> Response:
     """Latest annotated frame of a running camera; otherwise one raw frame grabbed from the source
-    (camera setup preview). Opening a new connection to the camera/NVR is admin-only with login on: a viewer
-    must not be able to make the server connect to a camera on demand."""
+    (camera setup preview)."""
     w = state.cameras.workers.get(cam_id)
     if w and raw and w.latest_live()[1]:   # un-annotated frame (camera setup preview)
         return Response(w.latest_live()[1], media_type="image/jpeg", headers={"Cache-Control": "no-store"})
@@ -324,7 +285,6 @@ def camera_frame(cam_id: str, request: Request, raw: bool = False, authorization
     cam = state.db.get_camera(cam_id)
     if not cam:
         raise HTTPException(404, "Camera not found")
-    require_admin_here(request, authorization, x_admin_token, state, off_mode="open")
     try:
         cap = open_capture(camera_source(cam))
         ok, frame = cap.read() if cap.isOpened() else (False, None)
@@ -337,17 +297,16 @@ def camera_frame(cam_id: str, request: Request, raw: bool = False, authorization
                     headers={"Cache-Control": "no-store"})
 
 
-@router.get("/cameras/{cam_id}/stream", dependencies=VIEWER)
+@router.get("/cameras/{cam_id}/stream")
 async def camera_stream(cam_id: str, request: Request, state: AppState = Depends(get_state)) -> StreamingResponse:
-    """MJPEG stream of annotated frames (multipart/x-mixed-replace). Ends when the viewer's session ends."""
+    """MJPEG stream of annotated frames (multipart/x-mixed-replace)."""
     w = state.cameras.workers.get(cam_id)
     if not w:
         raise HTTPException(404, "Camera is not running")
-    authorized = stream_guard(request)
 
     async def gen():
         last = None
-        while cam_id in state.cameras.workers and authorized():
+        while cam_id in state.cameras.workers:
             jpg = w.latest_jpeg
             if jpg is not None and jpg is not last:
                 last = jpg
@@ -377,14 +336,14 @@ def _cctv_body(body: dict[str, Any]) -> tuple[cctv.RtspConfig, Optional[str]]:
     return cfg, (password or None)
 
 
-@router.get("/cctv/defaults", dependencies=ADMIN_IF_LOGIN)
+@router.get("/cctv/defaults")
 def cctv_defaults() -> dict[str, Any]:
     """Non-secret defaults from CCTV_* environment variables (prefills the form)."""
     return {"defaults": cctv.env_defaults(), "path_template": cctv.DEFAULT_TEMPLATE,
             "template_note": "Common CP Plus/Dahua RTSP path. Confirm the exact path with the CCTV administrator."}
 
 
-@router.post("/cctv/test", dependencies=ADMIN)
+@router.post("/cctv/test")
 async def cctv_test(body: dict[str, Any], state: AppState = Depends(get_state)) -> dict[str, Any]:
     """Validate the configuration, connect with authentication and decode a few real frames."""
     cam_id = str(body.get("camera_id") or "cctv_cam1")
@@ -395,7 +354,7 @@ async def cctv_test(body: dict[str, Any], state: AppState = Depends(get_state)) 
     return res.model_dump()
 
 
-@router.put("/cctv/{cam_id}", dependencies=ADMIN)
+@router.put("/cctv/{cam_id}")
 def cctv_save(cam_id: str, body: dict[str, Any], state: AppState = Depends(get_state)) -> dict[str, Any]:
     """Create/update a Live CCTV camera. Only non-secret details go to the database; a password is
     written to the gitignored .env as CCTV_<ID>_PASSWORD."""
@@ -435,12 +394,12 @@ def _cctv_toggle(state: AppState, cam_id: str, enabled: bool) -> dict[str, Any]:
     return _camera_out(state, cam)
 
 
-@router.post("/cctv/{cam_id}/connect", dependencies=ADMIN)
+@router.post("/cctv/{cam_id}/connect")
 def cctv_connect(cam_id: str, state: AppState = Depends(get_state)) -> dict[str, Any]:
     return _cctv_toggle(state, cam_id, True)
 
 
-@router.post("/cctv/{cam_id}/stop", dependencies=ADMIN)
+@router.post("/cctv/{cam_id}/stop")
 def cctv_stop(cam_id: str, state: AppState = Depends(get_state)) -> dict[str, Any]:
     return _cctv_toggle(state, cam_id, False)
 
@@ -462,14 +421,14 @@ def _capture_out(c: dict[str, Any]) -> dict[str, Any]:
     return c
 
 
-@router.get("/schedule/{cam_id}", dependencies=VIEWER)
+@router.get("/schedule/{cam_id}")
 def schedule_status(cam_id: str, request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
     _sched_cam(state, cam_id)
     s = state.scheduler.status(cam_id)
-    return {**s, "last_error": message_filter(request).error(s.get("last_error"))}
+    return {**s, "last_error": s.get("last_error")}
 
 
-@router.put("/schedule/{cam_id}", dependencies=ADMIN)
+@router.put("/schedule/{cam_id}")
 def schedule_configure(cam_id: str, body: dict[str, Any], state: AppState = Depends(get_state)) -> dict[str, Any]:
     """min_minutes / max_minutes / task (litter|uniform) / model_version / retry_minutes / attempts."""
     _sched_cam(state, cam_id)
@@ -483,7 +442,7 @@ def schedule_configure(cam_id: str, body: dict[str, Any], state: AppState = Depe
     return state.scheduler.status(cam_id)
 
 
-@router.post("/schedule/{cam_id}/{action}", dependencies=ADMIN)
+@router.post("/schedule/{cam_id}/{action}")
 async def schedule_action(cam_id: str, action: Literal["start", "pause", "resume", "stop", "capture-now"],
                           state: AppState = Depends(get_state)) -> dict[str, Any]:
     _sched_cam(state, cam_id)
@@ -496,15 +455,14 @@ async def schedule_action(cam_id: str, action: Literal["start", "pause", "resume
     return {"schedule": state.scheduler.status(cam_id)}
 
 
-@router.get("/captures", dependencies=VIEWER)
+@router.get("/captures")
 def list_captures(request: Request, camera_id: Optional[str] = None, limit: int = Query(30, ge=1, le=200),
                   offset: int = Query(0, ge=0), state: AppState = Depends(get_state)) -> dict[str, Any]:
-    mf = message_filter(request)
-    return {"captures": [{**(o := _capture_out(c)), "error": mf.error(o.get("error"))}
+    return {"captures": [{**(o := _capture_out(c)), "error": o.get("error")}
                          for c in state.db.list_captures(camera_id, limit, offset)]}
 
 
-@router.get("/captures/{cap_id}/image", dependencies=VIEWER)
+@router.get("/captures/{cap_id}/image")
 def capture_image(cap_id: str, kind: Literal["original", "annotated"] = "annotated",
                   state: AppState = Depends(get_state)) -> FileResponse:
     c = state.db.get_capture(cap_id)
@@ -518,12 +476,12 @@ def capture_image(cap_id: str, kind: Literal["original", "annotated"] = "annotat
 
 
 # =========================================================================== stores
-@router.get("/stores", dependencies=VIEWER)
+@router.get("/stores")
 def list_stores(state: AppState = Depends(get_state)) -> dict[str, Any]:
     return {"stores": ls.list_stores(state.db)}
 
 
-@router.post("/stores", status_code=201, dependencies=ADMIN)
+@router.post("/stores", status_code=201)
 def create_store(body: StoreIn, state: AppState = Depends(get_state)) -> dict[str, Any]:
     if ls.get_store(state.db, body.id.strip()):
         raise HTTPException(409, f"Store {body.id} already exists")
@@ -532,7 +490,7 @@ def create_store(body: StoreIn, state: AppState = Depends(get_state)) -> dict[st
     return st
 
 
-@router.put("/stores/{store_id}", dependencies=ADMIN)
+@router.put("/stores/{store_id}")
 def update_store(store_id: str, body: StoreUpdate, state: AppState = Depends(get_state)) -> dict[str, Any]:
     if not ls.get_store(state.db, store_id):
         raise HTTPException(404, "Store not found")
@@ -549,7 +507,7 @@ def _identity(state: AppState, store_id: Optional[str], camera_id: Optional[str]
 
 
 # =========================================================================== litter events / analytics
-@router.get("/litter/events", dependencies=VIEWER)
+@router.get("/litter/events")
 def litter_events(store_id: Optional[str] = None, camera_id: Optional[str] = None,
                   cls: Optional[str] = Query(None, alias="class"),
                   status: Optional[Literal["DETECTED", "VERIFIED", "REJECTED", "RESOLVED"]] = None,
@@ -561,16 +519,16 @@ def litter_events(store_id: Optional[str] = None, camera_id: Optional[str] = Non
     return {"events": rows, "total": total}
 
 
-@router.patch("/litter/events/{event_id}", dependencies=OPERATOR)
+@router.patch("/litter/events/{event_id}")
 def review_litter_event(event_id: str, body: EventReview, request: Request,
                         state: AppState = Depends(get_state)) -> dict[str, Any]:
-    if not ls.review_event(state.db, event_id, body.review_status, actor_of(request), body.note):
+    if not ls.review_event(state.db, event_id, body.review_status, None, body.note):
         raise HTTPException(404, "Litter event not found")
     state.db.log_event("info", "litter", f"litter event {event_id} -> {body.review_status}")
     return ls._event_out(ls.get_event(state.db, event_id))  # type: ignore[arg-type]
 
 
-@router.get("/litter/events/{event_id}/image", dependencies=VIEWER)
+@router.get("/litter/events/{event_id}/image")
 def litter_event_image(event_id: str, state: AppState = Depends(get_state)) -> FileResponse:
     e = ls.get_event(state.db, event_id)
     p = Path(e["image_path"]).resolve() if e and e.get("image_path") else None
@@ -579,15 +537,14 @@ def litter_event_image(event_id: str, state: AppState = Depends(get_state)) -> F
     return FileResponse(p, media_type="image/jpeg")
 
 
-@router.get("/litter/analyses", dependencies=VIEWER)
+@router.get("/litter/analyses")
 def litter_analyses(request: Request, limit: int = Query(50, ge=1, le=500),
                     state: AppState = Depends(get_state)) -> dict[str, Any]:
-    mf = message_filter(request)
     out = []
     for a in ls.list_analyses(state.db, limit):
         a.pop("output_dir", None)
         a["urls"] = ao.urls_for(a["id"], a.pop("files") or {})
-        a["error"] = mf.error(a.get("error"))
+        a["error"] = a.get("error")
         a.update(analysis_id=a["id"], processing_status=a["status"],
                  source_type={"quick_check": "sampled"}.get(a["kind"], a["kind"]),
                  identity={k: a.get(k) for k in ("store_id", "store_name", "camera_id", "camera_name",
@@ -596,7 +553,7 @@ def litter_analyses(request: Request, limit: int = Query(50, ge=1, le=500),
     return {"analyses": out}
 
 
-@router.get("/litter/analytics", dependencies=VIEWER)
+@router.get("/litter/analytics")
 def litter_analytics(start: Optional[str] = None, end: Optional[str] = None, store_id: Optional[str] = None,
                      camera_id: Optional[str] = None, granularity: Literal["hour", "day", "week"] = "day",
                      state: AppState = Depends(get_state)) -> dict[str, Any]:
@@ -615,7 +572,7 @@ def _check_dates(*values: Optional[str]) -> None:
 
 
 # =========================================================================== detections
-@router.get("/detections", dependencies=VIEWER)
+@router.get("/detections")
 def list_detections(limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0),
                     camera_id: Optional[str] = None,
                     status: Optional[Literal["rejected", "weak", "candidate", "confirmed"]] = None,
@@ -628,7 +585,7 @@ def list_detections(limit: int = Query(100, ge=1, le=1000), offset: int = Query(
     return {"detections": rows, "count": len(rows), "total": state.db.count_detections(*args)}
 
 
-@router.post("/detect/image", dependencies=OPERATOR)
+@router.post("/detect/image")
 async def detect_image_endpoint(file: UploadFile = File(...), camera_id: str = Form(""),
                                 return_image: bool = Form(True), model_version: Optional[str] = Form(None),
                                 confidence: Optional[float] = Form(None, ge=0.01, le=0.99),
@@ -689,7 +646,7 @@ async def detect_image_endpoint(file: UploadFile = File(...), camera_id: str = F
     return res
 
 
-@router.get("/analyses/{analysis_id}", dependencies=VIEWER)
+@router.get("/analyses/{analysis_id}")
 def get_analysis(analysis_id: str, request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
     """One stored analysis (image / video / quick check): identity, status, counts and file URLs."""
     a = ls.get_analysis(state.db, analysis_id) if lr.ANALYSIS_ID_RE.match(analysis_id) else None
@@ -697,11 +654,11 @@ def get_analysis(analysis_id: str, request: Request, state: AppState = Depends(g
         raise HTTPException(404, "Analysis not found")
     a.pop("output_dir", None)
     a["urls"] = ao.urls_for(analysis_id, a.pop("files") or {})
-    a["error"] = message_filter(request).error(a.get("error"))
+    a["error"] = a.get("error")
     return a
 
 
-@router.get("/analyses/{analysis_id}/files/{kind}", dependencies=VIEWER)
+@router.get("/analyses/{analysis_id}/files/{kind}")
 def analysis_file(analysis_id: str, kind: str, state: AppState = Depends(get_state)) -> Response:
     """original | annotated | video | detections_csv | summary_csv | metadata | report_csv | screenshot_01..04 |
     screenshots_json of one analysis. ``report_csv`` (six columns) is rebuilt from the DB on every download, so an
@@ -717,13 +674,13 @@ def analysis_file(analysis_id: str, kind: str, state: AppState = Depends(get_sta
     return FileResponse(p, media_type=media, filename=p.name)
 
 
-@router.get("/reports/daily", dependencies=VIEWER)
+@router.get("/reports/daily")
 def daily_reports(state: AppState = Depends(get_state)) -> dict[str, Any]:
     """The consolidated six-column CSV of each day on which videos were analysed (newest first)."""
     return {"columns": ve.REPORT_COLUMNS, "days": dr.list_days(state.cfg.storage_dir)}
 
 
-@router.get("/reports/daily/{day}.csv", dependencies=VIEWER)
+@router.get("/reports/daily/{day}.csv")
 def daily_report_csv(day: str, state: AppState = Depends(get_state)) -> FileResponse:
     """litter_report_<YYYY-MM-DD>.csv: every video analysed that day, appended in completion order."""
     p = dr.find(state.cfg.storage_dir, day)
@@ -732,7 +689,7 @@ def daily_report_csv(day: str, state: AppState = Depends(get_state)) -> FileResp
     return FileResponse(p, media_type=ao.MEDIA_TYPES["daily_report_csv"], filename=p.name)
 
 
-@router.post("/detect/video", status_code=202, dependencies=OPERATOR)
+@router.post("/detect/video", status_code=202)
 async def detect_video_endpoint(file: UploadFile = File(...), camera_id: str = Form(""),
                                 store_id: Optional[str] = Form(None, max_length=64),
                                 recording_start: Optional[str] = Form(None, max_length=40),
@@ -794,19 +751,18 @@ async def detect_video_endpoint(file: UploadFile = File(...), camera_id: str = F
     return {"job_id": job_id, "status": "queued", "status_url": f"/api/jobs/{job_id}", "identity": ident.as_dict()}
 
 
-@router.get("/jobs", dependencies=VIEWER)
+@router.get("/jobs")
 def list_jobs(request: Request, limit: int = Query(50, ge=1, le=500), state: AppState = Depends(get_state)) -> dict[str, Any]:
-    mf = message_filter(request)
-    return {"jobs": [{**j, "error": mf.error(j.get("error"))} for j in state.db.list_jobs(limit)]}
+    return {"jobs": [{**j, "error": j.get("error")} for j in state.db.list_jobs(limit)]}
 
 
-@router.get("/jobs/{job_id}", dependencies=VIEWER)
+@router.get("/jobs/{job_id}")
 def get_job(job_id: str, request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
     job = state.db.get_job(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
     job.pop("output_dir", None)
-    job["error"] = message_filter(request).error(job.get("error"))
+    job["error"] = job.get("error")
     if job["status"] == "done":
         job["files"] = {k: f"/api/jobs/{job_id}/files/{k}" for k in JOB_FILES}
         a = ls.analysis_for_job(state.db, job_id)
@@ -819,7 +775,7 @@ JOB_FILES = {"video": ("annotated.mp4", "video/mp4"), "detections": ("detections
              "events": ("events.json", "application/json"), "stats": ("stats.json", "application/json")}
 
 
-@router.get("/jobs/{job_id}/evidence/{event_id}.jpg", dependencies=VIEWER)
+@router.get("/jobs/{job_id}/evidence/{event_id}.jpg")
 def job_evidence(job_id: str, event_id: str, state: AppState = Depends(get_state)) -> FileResponse:
     e = ls.get_event(state.db, event_id)
     if not e or e.get("job_id") != job_id:
@@ -827,7 +783,7 @@ def job_evidence(job_id: str, event_id: str, state: AppState = Depends(get_state
     return litter_event_image(event_id, state)
 
 
-@router.get("/jobs/{job_id}/files/{kind}", dependencies=VIEWER)
+@router.get("/jobs/{job_id}/files/{kind}")
 def job_file(job_id: str, kind: str, state: AppState = Depends(get_state)) -> FileResponse:
     job = state.db.get_job(job_id)
     if not job or kind not in JOB_FILES:
@@ -840,7 +796,7 @@ def job_file(job_id: str, kind: str, state: AppState = Depends(get_state)) -> Fi
 
 
 # =========================================================================== alerts
-@router.get("/alerts", dependencies=VIEWER)
+@router.get("/alerts")
 def list_alerts(limit: int = Query(50, ge=1, le=500), offset: int = Query(0, ge=0),
                 camera_id: Optional[str] = None, cls: Optional[str] = Query(None, alias="class"),
                 severity: Optional[Literal["LOW", "MEDIUM", "HIGH"]] = None,
@@ -853,7 +809,7 @@ def list_alerts(limit: int = Query(50, ge=1, le=500), offset: int = Query(0, ge=
     return {"alerts": [_alert_out(a) for a in rows], "total": total}
 
 
-@router.get("/alerts/dismissals", dependencies=VIEWER)
+@router.get("/alerts/dismissals")
 def list_dismissals(limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0),
                     state: AppState = Depends(get_state)) -> dict[str, Any]:
     """Pilot dismissal log: reason, time, who, and the crop / full frame kept at dismissal time."""
@@ -870,7 +826,7 @@ def list_dismissals(limit: int = Query(100, ge=1, le=500), offset: int = Query(0
     return {"dismissals": out, "total": total}
 
 
-@router.get("/alerts/dismissals/{dismissal_id}/image", dependencies=VIEWER)
+@router.get("/alerts/dismissals/{dismissal_id}/image")
 def dismissal_image(dismissal_id: int, kind: Literal["full", "crop"] = "crop",
                     state: AppState = Depends(get_state)) -> FileResponse:
     rows = state.db._query("SELECT crop_path, full_path FROM alert_dismissals WHERE id=?", (dismissal_id,))
@@ -883,22 +839,22 @@ def dismissal_image(dismissal_id: int, kind: Literal["full", "crop"] = "crop",
     return FileResponse(p, media_type="image/jpeg")
 
 
-@router.post("/alerts/{alert_id}/confirm", dependencies=OPERATOR)
+@router.post("/alerts/{alert_id}/confirm")
 def confirm_alert(alert_id: int, request: Request, body: Optional[AlertDecision] = None,
                   state: AppState = Depends(get_state)) -> dict[str, Any]:
-    a = state.alerts.confirm(alert_id, actor_of(request) or "", (body.note if body else None) or "")
+    a = state.alerts.confirm(alert_id, "", (body.note if body else None) or "")
     if a is None:
         raise HTTPException(404, "Alert not found")
     state.db.log_event("info", "alerts", f"alert {alert_id} confirmed by the CCTV room", a["camera_id"])
     return _alert_out(a)
 
 
-@router.post("/alerts/{alert_id}/dismiss", dependencies=OPERATOR)
+@router.post("/alerts/{alert_id}/dismiss")
 def dismiss_alert(alert_id: int, body: AlertDecision, request: Request,
                   state: AppState = Depends(get_state)) -> dict[str, Any]:
     if not body.reason:
         raise HTTPException(422, "A dismissal needs a reason")
-    a = state.alerts.dismiss(alert_id, body.reason, body.note or "", actor_of(request) or "",
+    a = state.alerts.dismiss(alert_id, body.reason, body.note or "", "",
                              state.cfg.storage_dir / "dismissals")
     if a is None:
         raise HTTPException(404, "Alert not found")
@@ -906,7 +862,7 @@ def dismiss_alert(alert_id: int, body: AlertDecision, request: Request,
     return _alert_out(a)
 
 
-@router.get("/alerts/{alert_id}", dependencies=VIEWER)
+@router.get("/alerts/{alert_id}")
 def get_alert(alert_id: int, state: AppState = Depends(get_state)) -> dict[str, Any]:
     a = state.db.get_alert(alert_id)
     if not a:
@@ -914,7 +870,7 @@ def get_alert(alert_id: int, state: AppState = Depends(get_state)) -> dict[str, 
     return _alert_out(a)
 
 
-@router.patch("/alerts/{alert_id}", dependencies=OPERATOR)
+@router.patch("/alerts/{alert_id}")
 def update_alert(alert_id: int, body: AlertUpdate, state: AppState = Depends(get_state)) -> dict[str, Any]:
     fields = body.model_dump(exclude_none=True)
     if not fields:
@@ -926,7 +882,7 @@ def update_alert(alert_id: int, body: AlertUpdate, state: AppState = Depends(get
     return _alert_out(state.db.get_alert(alert_id))  # type: ignore[arg-type]
 
 
-@router.get("/alerts/{alert_id}/snapshot", dependencies=VIEWER)
+@router.get("/alerts/{alert_id}/snapshot")
 def alert_snapshot(alert_id: int, kind: Literal["full", "crop"] = "full",
                    state: AppState = Depends(get_state)) -> FileResponse:
     a = state.db.get_alert(alert_id)
@@ -940,7 +896,7 @@ def alert_snapshot(alert_id: int, kind: Literal["full", "crop"] = "full",
 
 
 # =========================================================================== analytics
-@router.get("/analytics", dependencies=VIEWER)
+@router.get("/analytics")
 def analytics(start: Optional[str] = None, end: Optional[str] = None, camera_id: Optional[str] = None,
               cls: Optional[str] = Query(None, alias="class"), model_version: Optional[str] = None,
               state: AppState = Depends(get_state)) -> dict[str, Any]:
@@ -955,7 +911,7 @@ def analytics(start: Optional[str] = None, end: Optional[str] = None, camera_id:
 
 
 # =========================================================================== models
-@router.get("/models", dependencies=VIEWER)
+@router.get("/models")
 def list_models(request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
     import json as _json
     models = state.registry.sync()
@@ -985,17 +941,10 @@ def list_models(request: Request, state: AppState = Depends(get_state)) -> dict[
                 pass
         m["size_mb"] = round(p.stat().st_size / 2**20, 1) if p.is_file() else None
         m["latest_evaluation"] = latest_eval.get(m["version"])
-    if not full_details(request):                 # non-admins (login on): path inside the models folder only
-        for m in models:
-            p = Path(m["path"])
-            try:
-                m["path"] = p.resolve().relative_to(state.cfg.models_dir.resolve()).as_posix()
-            except ValueError:
-                m["path"] = p.name
     return {"models": models, "active": state.engine.version if state.engine else None}
 
 
-@router.post("/models/activate", dependencies=ADMIN)
+@router.post("/models/activate")
 def activate_model(body: ActivateModel, state: AppState = Depends(get_state)) -> dict[str, Any]:
     try:
         m = state.activate_model(body.version)
@@ -1007,13 +956,13 @@ def activate_model(body: ActivateModel, state: AppState = Depends(get_state)) ->
 
 
 # =========================================================================== settings
-@router.get("/settings", dependencies=VIEWER)
+@router.get("/settings")
 def get_settings(state: AppState = Depends(get_state)) -> dict[str, Any]:
     return {"settings": state.settings().model_dump(), "defaults": DetectionSettings().model_dump(),
             "overrides": state.global_settings_json()}
 
 
-@router.put("/settings", dependencies=ADMIN)
+@router.put("/settings")
 def put_settings(patch: dict[str, Any], state: AppState = Depends(get_state)) -> dict[str, Any]:
     try:
         s = state.save_global_settings(patch)
@@ -1068,18 +1017,14 @@ def _engine(state: AppState):
 _SV_JOB_RE = re.compile(r"^[A-Za-z0-9_\-]{1,60}$")
 
 
-@router.get("/detect/video/{job_id}/report", dependencies=VIEWER)
+@router.get("/detect/video/{job_id}/report")
 def video_dashboard_report(job_id: str, request: Request,
                            format: Literal["table", "csv", "csv_full"] = "table", per_object: bool = False,
-                           authorization: Optional[str] = Header(default=None),
-                           x_admin_token: Optional[str] = Header(default=None),
                            state: AppState = Depends(get_state)) -> Any:
     """Dashboard import rows of a finished four-screenshot Video Analysis (backend/services/dashboard_rows.py).
-    ``table`` (JSON, viewer) and the two CSVs - ``csv`` = importer columns, ``csv_full`` = + store_name,source_file -
-    come from the same build_dashboard_rows(). CSV downloads keep the CSV rule (admin when login is on)."""
+    ``table`` (JSON) and the two CSVs - ``csv`` = importer columns, ``csv_full`` = + store_name,source_file -
+    come from the same build_dashboard_rows()."""
     from backend.services import dashboard_rows as dbr
-    if format != "table":
-        require_admin_here(request, authorization, x_admin_token, state, off_mode="open")
     if not _SV_JOB_RE.match(job_id):
         raise HTTPException(404, "Analysis not found")
     jobs = state.db._query("SELECT * FROM sampled_jobs WHERE id=?", (job_id,))

@@ -396,7 +396,7 @@ def test_partly_unreadable_video_completes_as_incomplete(client, tmp_path):
 
 
 # ---------------------------------------------------------------------- camera association (no ROI)
-ADMIN = {"Authorization": "Bearer test-admin-token"}
+ADMIN: dict[str, str] = {}         # the API has no authentication: no credentials are sent
 
 
 def _alerts(client) -> int:

@@ -1,5 +1,5 @@
 """Results view API: one row per camera check with the importer CSV fields (backend/services/results_view.py).
-Permissions (backend/api/authz.py): reads = VIEWER; the CSV download = ADMIN_IF_LOGIN, like every CSV export."""
+No route needs credentials (the application has no login)."""
 from __future__ import annotations
 
 import re
@@ -10,7 +10,6 @@ from typing import Any, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 
-from backend.api.authz import ADMIN_IF_LOGIN, VIEWER
 from backend.api.deps import get_state
 from backend.services import daily_csv as dc
 from backend.services import garbage_export as ge
@@ -33,7 +32,7 @@ def _classes(state: AppState) -> Optional[set[str]]:
     return set(getattr(state.engine, "class_names", []) or []) or None
 
 
-@router.get("/checks", dependencies=VIEWER)
+@router.get("/checks")
 def checks(store: Optional[str] = Query(None, max_length=64), camera: Optional[str] = Query(None, max_length=40),
            status: Optional[Literal["clean", "litter_detected", "view_blocked"]] = None,
            litter_class: Optional[str] = Query(None, max_length=60),
@@ -47,7 +46,7 @@ def checks(store: Optional[str] = Query(None, max_length=64), camera: Optional[s
                    allowed_classes=_classes(state))
 
 
-@router.get("/checks.csv", dependencies=ADMIN_IF_LOGIN)
+@router.get("/checks.csv")
 def checks_csv(store: Optional[str] = Query(None, max_length=64), camera: Optional[str] = Query(None, max_length=40),
                status: Optional[Literal["clean", "litter_detected", "view_blocked"]] = None,
                litter_class: Optional[str] = Query(None, max_length=60),
@@ -68,13 +67,13 @@ def checks_csv(store: Optional[str] = Query(None, max_length=64), camera: Option
                              "Access-Control-Expose-Headers": "X-Rows-Written, X-Rows-Excluded"})
 
 
-@router.get("/daily", dependencies=ADMIN_IF_LOGIN)
+@router.get("/daily")
 def daily_days(state: AppState = Depends(get_state)) -> dict[str, Any]:
     """Days that have a daily store CSV (storage/daily_csv/YYYY-MM-DD.csv), newest first."""
     return {"days": dc.days(state.cfg.storage_dir)}
 
 
-@router.get("/daily/{day}.csv", dependencies=ADMIN_IF_LOGIN)
+@router.get("/daily/{day}.csv")
 def daily_file(day: str, state: AppState = Depends(get_state)) -> FileResponse:
     if not re.match(DAY_RE, day):
         raise HTTPException(404, "Not found")
@@ -84,7 +83,7 @@ def daily_file(day: str, state: AppState = Depends(get_state)) -> FileResponse:
     return FileResponse(p, media_type="text/csv; charset=utf-8", filename=p.name)
 
 
-@router.get("/checks/{job_id}/{idx}/image.jpg", dependencies=VIEWER)
+@router.get("/checks/{job_id}/{idx}/image.jpg")
 def check_image(job_id: str, idx: int, state: AppState = Depends(get_state)) -> FileResponse:
     if not JOB_RE.match(job_id) or not 1 <= idx <= ge.BUNDLE_IMAGES:
         raise HTTPException(404, "Not found")

@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from backend.services import auto_roi as ar
 
-AUTH = {"Authorization": "Bearer test-admin-token"}
+AUTH: dict[str, str] = {}          # the API has no authentication: no credentials are sent
 W, H = 640, 360
 GROUND = (128, 128, 128)
 CARTON = (40, 90, 160)        # BGR brown

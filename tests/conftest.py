@@ -90,10 +90,7 @@ def cfg(tmp_path: Path) -> AppConfig:
     c = AppConfig()
     c.storage_dir = tmp_path / "storage"
     c.db_path = tmp_path / "storage" / "test.db"
-    c.admin_token = "test-admin-token"
     c.start_cameras = False
-    c.auth_mode = "off"   # detection/analytics tests; login is covered by tests/test_auth.py + test_authz.py
-    c.auth_db_path = tmp_path / "storage" / "auth.db"   # never the real storage/auth.db
     c.ensure_dirs()
     return c
 

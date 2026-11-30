@@ -11,8 +11,7 @@
   Safe to run twice: running LDM processes are detected and re-used, nothing is started twice.
   Stop with deploy\stop-ldm.ps1 (only processes started by this script are stopped).
 
-  Binds to 127.0.0.1; -Lan makes it reachable from other PCs. Sign in with an account created with
-  `python -m backend.auth add-user <name> --role admin` (login is on by default).
+  Binds to 127.0.0.1; -Lan makes it reachable from other PCs (trusted network only: the app has no login).
   CCTV cameras are NOT started (LM_START_CAMERAS=false) unless -EnableCameras is given.
   The model used is whatever is active in the app (production: v3_store_cctv); this script never changes it.
 
@@ -144,10 +143,9 @@ if (([Environment]::GetEnvironmentVariable('LDM_ROI') + '') -ne 'off') {
 
 $envFile = Join-Path $Root '.env'
 if (-not (Test-Path $envFile)) {
-  Warn ".env not found: the API runs with defaults and admin functions are disabled. Create it from .env.example."
+  Info ".env not found: the API runs with the defaults (optional; see .env.example)."
 } else {
-  $tok = Select-String -Path $envFile -Pattern '^\s*ADMIN_API_TOKEN\s*=\s*(\S+)' -ErrorAction SilentlyContinue
-  if ($tok) { Ok ".env present (admin token set - value not shown)" } else { Warn ".env has no ADMIN_API_TOKEN: admin functions (cameras, settings, model activation) are disabled." }
+  Ok ".env present"
 }
 
 if ($BackendPort -eq $FrontendPort) { Fail "-BackendPort and -FrontendPort must be different (both are $BackendPort)." }

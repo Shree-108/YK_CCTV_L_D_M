@@ -1,6 +1,5 @@
 """Four-screenshot video analysis API (backend/sampling). Every route declares exactly one permission
-(backend/api/authz.py): uploads and runs = OPERATOR; reads = VIEWER; CSV downloads =
-ADMIN_IF_LOGIN (same rule as the existing CSV export)."""
+No route needs credentials (the application has no login)."""
 from __future__ import annotations
 
 import asyncio
@@ -15,7 +14,6 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Reques
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.api.authz import ADMIN_IF_LOGIN, OPERATOR, VIEWER, message_filter
 from backend.api.deps import VIDEO_EXTS, get_state, safe_display_name, save_upload
 from backend.database.db import utcnow
 from backend.sampling import report
@@ -27,6 +25,11 @@ from backend.services.state import AppState
 
 router = APIRouter(prefix="/api/sampled")
 MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+
+
+def _as_is(text: Optional[str]) -> Optional[str]:
+    """Error texts are shown as stored."""
+    return text
 
 
 def _runner(state: AppState):
@@ -43,7 +46,7 @@ def _csv(rows: list[dict[str, Any]], name: str) -> StreamingResponse:
 
 
 # =========================================================================== media
-@router.post("/media", status_code=201, dependencies=OPERATOR)
+@router.post("/media", status_code=201)
 async def upload_media(request: Request, response: Response, file: UploadFile = File(...),
                        auto_analyze: bool = Form(False), store_id: Optional[str] = Form(None, max_length=64),
                        camera_id: Optional[str] = Form(None, max_length=40),
@@ -114,7 +117,7 @@ def _public_media(m: dict[str, Any]) -> dict[str, Any]:
         "preview_url": f"/api/sampled/media/{m['id']}/preview.jpg"}
 
 
-@router.get("/media/{media_id}", dependencies=VIEWER)
+@router.get("/media/{media_id}")
 def get_media(media_id: str, state: AppState = Depends(get_state)) -> dict[str, Any]:
     m = _runner(state).repo.media(media_id)
     if not m:
@@ -122,7 +125,7 @@ def get_media(media_id: str, state: AppState = Depends(get_state)) -> dict[str, 
     return _public_media(m)
 
 
-@router.get("/media/{media_id}/preview.jpg", dependencies=VIEWER)
+@router.get("/media/{media_id}/preview.jpg")
 def media_preview(media_id: str, state: AppState = Depends(get_state)) -> FileResponse:
     if not re.fullmatch(r"[0-9a-f]{16}", media_id):
         raise HTTPException(404, "Not found")
@@ -146,7 +149,7 @@ class JobIn(BaseModel):
     mode: Literal["manual", "auto"] = "manual"
 
 
-@router.post("/jobs", status_code=202, dependencies=OPERATOR)
+@router.post("/jobs", status_code=202)
 def create_job(body: JobIn, request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
     if body.model_version:
         try:
@@ -166,23 +169,22 @@ def create_job(body: JobIn, request: Request, state: AppState = Depends(get_stat
     return {"job_id": job["id"], "reused": reused, "state": job["state"]}
 
 
-@router.get("/jobs", dependencies=VIEWER)
+@router.get("/jobs")
 def list_jobs(request: Request, limit: int = Query(20, ge=1, le=200), offset: int = Query(0, ge=0),
               state: AppState = Depends(get_state)) -> dict[str, Any]:
-    mf = message_filter(request)
-    return _reports(state).history(limit=limit, offset=offset, error=mf.error)
+    return _reports(state).history(limit=limit, offset=offset, error=_as_is)
 
 
-@router.get("/jobs/{job_id}", dependencies=VIEWER)
+@router.get("/jobs/{job_id}")
 def get_job(job_id: str, request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
     r = _runner(state)
     job = r.repo.job(job_id)
     if not job:
         raise HTTPException(404, "Analysis not found")
-    return public_job(job, r.repo.media(job["media_id"]), r.repo.frames(job_id), message_filter(request).error)
+    return public_job(job, r.repo.media(job["media_id"]), r.repo.frames(job_id), _as_is)
 
 
-@router.post("/jobs/{job_id}/cancel", dependencies=OPERATOR)
+@router.post("/jobs/{job_id}/cancel")
 def cancel_job(job_id: str, state: AppState = Depends(get_state)) -> dict[str, Any]:
     try:
         job = _runner(state).cancel(job_id)
@@ -196,7 +198,7 @@ def cancel_job(job_id: str, state: AppState = Depends(get_state)) -> dict[str, A
 FRAME_KINDS = {"original": "original_path", "annotated": "annotated_path"}
 
 
-@router.get("/jobs/{job_id}/frames/{idx}/{kind}.jpg", dependencies=VIEWER)
+@router.get("/jobs/{job_id}/frames/{idx}/{kind}.jpg")
 def frame_image(job_id: str, idx: int, kind: str, download: bool = False,
                 state: AppState = Depends(get_state)) -> FileResponse:
     r = _runner(state)
@@ -218,7 +220,7 @@ def frame_image(job_id: str, idx: int, kind: str, download: bool = False,
     return FileResponse(p, media_type="image/jpeg", filename=name if download else None)
 
 
-@router.get("/jobs/{job_id}/reports/{name}", dependencies=ADMIN_IF_LOGIN)
+@router.get("/jobs/{job_id}/reports/{name}")
 def job_report_file(job_id: str, name: str, state: AppState = Depends(get_state)) -> Response:
     """detection_report.csv, analysis_summary.csv or analysis_summary.json of a job (same permission as the CSV)."""
     if name not in REPORT_FILES:
@@ -236,7 +238,7 @@ def job_report_file(job_id: str, name: str, state: AppState = Depends(get_state)
     return Response(report.sanitize_csv_text(text), media_type="text/csv", headers=disp)
 
 
-@router.get("/jobs/{job_id}/report.csv", dependencies=ADMIN_IF_LOGIN)
+@router.get("/jobs/{job_id}/report.csv")
 def job_csv(job_id: str, state: AppState = Depends(get_state)) -> StreamingResponse:
     job = _runner(state).repo.job(job_id)
     if not job or not job.get("csv_path") or not Path(job["csv_path"]).is_file():
@@ -249,12 +251,12 @@ def job_csv(job_id: str, state: AppState = Depends(get_state)) -> StreamingRespo
 
 
 # =========================================================================== results dashboard
-@router.get("/reports/overview", dependencies=VIEWER)
+@router.get("/reports/overview")
 def overview(request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
-    return _reports(state).overview(message_filter(request).error)
+    return _reports(state).overview(_as_is)
 
 
-@router.get("/reports/months/{month}.csv", dependencies=ADMIN_IF_LOGIN)
+@router.get("/reports/months/{month}.csv")
 def month_csv(month: str, by: Literal["completion", "recording"] = "completion",
               state: AppState = Depends(get_state)) -> StreamingResponse:
     if not MONTH_RE.match(month):
@@ -264,38 +266,38 @@ def month_csv(month: str, by: Literal["completion", "recording"] = "completion",
     return _csv(rows, f"litter_report_{month}{suffix}.csv")
 
 
-@router.get("/reports/months/{month}", dependencies=VIEWER)
+@router.get("/reports/months/{month}")
 def month(month: str, request: Request, by: Literal["completion", "recording"] = "completion",
           state: AppState = Depends(get_state)) -> dict[str, Any]:
     if not MONTH_RE.match(month):
         raise HTTPException(422, "month must look like 2026-11")
-    out = _reports(state).month(month, by, message_filter(request).error)
+    out = _reports(state).month(month, by, _as_is)
     if out is None:
         raise HTTPException(404, "No analyses in this month")
     return out
 
 
-@router.get("/reports/history", dependencies=VIEWER)
+@router.get("/reports/history")
 def history(request: Request, store: str = "", camera: str = "", start: str = "", end: str = "",
             status: str = Query("", alias="state"), q: str = Query("", max_length=80),
             limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
             state: AppState = Depends(get_state)) -> dict[str, Any]:
     return _reports(state).history(store=store, camera=camera, start=start, end=end, state=status, q=q,
-                                   limit=limit, offset=offset, error=message_filter(request).error)
+                                   limit=limit, offset=offset, error=_as_is)
 
 
-@router.get("/reports/detections", dependencies=VIEWER)
+@router.get("/reports/detections")
 def detections(store: str = "", camera: str = "", cls: str = Query("", alias="class"), start: str = "", end: str = "",
                limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0),
                state: AppState = Depends(get_state)) -> dict[str, Any]:
     return _reports(state).detections(store=store, camera=camera, cls=cls, start=start, end=end, limit=limit, offset=offset)
 
 
-@router.get("/reports/hourly", dependencies=VIEWER)
+@router.get("/reports/hourly")
 def hourly(store: str = "", camera: str = "", date: str = "", state: AppState = Depends(get_state)) -> dict[str, Any]:
     return _reports(state).hourly(store=store, camera=camera, date=date)
 
 
-@router.get("/reports/all.csv", dependencies=ADMIN_IF_LOGIN)
+@router.get("/reports/all.csv")
 def all_csv(state: AppState = Depends(get_state)) -> StreamingResponse:
     return _csv(_reports(state).all_rows(state.cfg.storage_dir), f"litter_report_all_{time.strftime('%Y%m%d_%H%M%S')}.csv")

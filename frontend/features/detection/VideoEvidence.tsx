@@ -5,7 +5,7 @@
 // frames (a frame without litter says so), and the CSV download is rebuilt from the database on every request.
 import { useState } from 'react'
 import { Camera, Download, FileSpreadsheet, Info } from 'lucide-react'
-import { downloadAuthed, url } from '../../api/client'
+import { downloadFile, url } from '../../api/client'
 import type { Job, LitterReportRow, VideoResult, VideoScreenshot } from '../../api/types'
 import { cx, dateTime, duration, num } from '../../lib/format'
 import { useApp } from '../../stores/app'
@@ -23,7 +23,7 @@ function useDownload() {
   const [busy, setBusy] = useState<string | null>(null)
   const get = async (key: string, path: string, filename: string) => {
     setBusy(key)
-    try { await downloadAuthed(path, filename) } catch (e) {
+    try { await downloadFile(path, filename) } catch (e) {
       toast({ tone: 'crit', title: 'Download failed', body: (e as Error).message })
     } finally { setBusy(null) }
   }

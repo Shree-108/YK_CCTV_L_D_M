@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { AlertCircle, Check, CircleSlash, Download, Eye, Loader2, ScanSearch, X } from 'lucide-react'
-import { ApiError, api, downloadAuthed, url } from '../../api/client'
+import { api, downloadFile, url } from '../../api/client'
 import type { FrameOutcome, SampledFrame, SampledJob, SampledStage, SampledState } from '../../api/sampledTypes'
 import { useQuery } from '../../hooks/useQuery'
 import { parseCsv } from '../../lib/csv'
@@ -125,19 +125,18 @@ export function CsvPreview({ path, filename, max = 12, cols = LEGACY_COLS }: { p
   const { toast } = useApp()
   const [busy, setBusy] = useState(false)
   const q = useQuery(`csv:${path}`, () => api<string>(path))
-  const forbidden = q.error instanceof ApiError && q.error.status === 403
   const download = async () => {
     setBusy(true)
-    try { await downloadAuthed(path, filename) } catch (e) { toast({ tone: 'crit', title: 'Download failed', body: (e as Error).message }) } finally { setBusy(false) }
+    try { await downloadFile(path, filename) } catch (e) { toast({ tone: 'crit', title: 'Download failed', body: (e as Error).message }) } finally { setBusy(false) }
   }
   const data = typeof q.data === 'string' ? parseCsv(q.data) : null
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[12px] text-fg-3">{data ? `${data.rows.length} row${data.rows.length === 1 ? '' : 's'} · ${data.header.length} columns` : forbidden ? 'Only administrators can open CSV reports.' : ''}</p>
-        <Button icon={Download} loading={busy} disabled={forbidden} onClick={download}>Download CSV</Button>
+        <p className="text-[12px] text-fg-3">{data ? `${data.rows.length} row${data.rows.length === 1 ? '' : 's'} · ${data.header.length} columns` : ''}</p>
+        <Button icon={Download} loading={busy} onClick={download}>Download CSV</Button>
       </div>
-      {q.error && !q.data ? (forbidden ? null : <ErrorState error={q.error} onRetry={q.refetch} compact />) : !data ? <LoadingState rows={3} /> :
+      {q.error && !q.data ? <ErrorState error={q.error} onRetry={q.refetch} compact /> : !data ? <LoadingState rows={3} /> :
         data.rows.length === 0 ? <EmptyState compact title="The CSV has no rows" /> : (
           <div className="overflow-x-auto rounded-lg border border-line">
             <table className="w-full border-collapse text-[12px]">

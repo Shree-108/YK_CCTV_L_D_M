@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from backend.cameras import cctv
 
 SECRET = "S3cr3t!pw@x"
-AUTH = {"Authorization": "Bearer test-admin-token"}
+AUTH: dict[str, str] = {}          # the API has no authentication: no credentials are sent
 
 
 class FakeRtsp:
@@ -123,7 +123,6 @@ def client(cfg, tmp_path, monkeypatch):
 def test_save_connect_stop_without_leaking_password(client, cfg, tmp_path, server):
     body = {"name": "IFFCO CHOWK - CAM 1", "password": SECRET, "processing_fps": 5, "frame_skip": 1,
             "rtsp": {"host": "127.0.0.1", "port": server.port, "channel": 1, "stream_type": "sub", "username": "admin"}}
-    assert client.put("/api/cctv/live1", json=body).status_code == 401            # admin only
     r = client.put("/api/cctv/live1", json=body, headers=AUTH)
     assert r.status_code == 200, r.text
     out = r.json()

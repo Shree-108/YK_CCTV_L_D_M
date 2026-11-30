@@ -21,8 +21,8 @@ Docker setup in the project, and none is needed for a single-PC demo.
 ## 2. Deploy (same or another Windows PC)
 
 1. Copy the project folder. Do **not** copy `.env` between PCs by e-mail or chat: create it from `.env.example`.
-2. Follow `deploy\SETUP.md`: `py -m pip install -r requirements.txt`, `npm install`, `.env` with a new random
-   `ADMIN_API_TOKEN`.
+2. Follow `deploy\SETUP.md`: `py -m pip install -r requirements.txt`, `npm install`, and optionally `.env`
+   from `.env.example` (no credentials are needed).
 3. Check that the model checksum is `d1de9cb6ca7a8fe4348bd9a8c81bc3fdc5d0699965c263639b494486e2862bc6`:
 
 ```powershell
@@ -45,9 +45,8 @@ powershell -ExecutionPolicy Bypass -File deploy\start-ldm.ps1
 1. **Approved internal server or VM** (IT): run the same steps there. Put it behind the company's authenticated
    reverse proxy / SSO with HTTPS. Set `CORS_ORIGINS` to the exact UI URL, and set `NEXT_PUBLIC_API_URL` to the API
    URL as seen by browsers (`start-ldm` does this for `-Lan`).
-2. ~~Temporary LAN demo with `start-ldm.ps1 -Lan`~~: **disabled** since API security Step 1 (2026-10-15). There is
-   no user login yet (defect D-08), so `-Lan` refuses to start and the API rejects every non-local request. It
-   becomes available again only after login protection (security plan Steps 2–4), HTTPS and IT approval.
+2. LAN demo with `start-ldm.ps1 -Lan`: other PCs on the network can open it. The app has no login (removed
+   2026-11-30), so use it only on a trusted network.
 
 Never expose the app or the NVR to the internet, and never port-forward RTSP (554) or the NVR web UI.
 
@@ -65,7 +64,7 @@ The script is safe while the app runs. It copies:
 - a `SHA256SUMS.txt` file of checksums.
 
 Add `-IncludeVideos` for annotated videos. Add `-IncludeEnv` only for a protected destination, because `.env`
-holds the admin token. Tested: the backup database passes `integrity_check`, and the model checksum matches.
+holds credentials (CCTV, S3, notifications). Tested: the backup database passes `integrity_check`, and the model checksum matches.
 
 Recommended: before every demo or pilot change, and weekly during a pilot.
 
@@ -73,7 +72,7 @@ Recommended: before every demo or pilot change, and weekly during a pilot.
 
 | What | How |
 |---|---|
-| **Model** (if a future candidate was activated) | Model Lab → activate `v3_store_cctv` (admin), or `POST /api/models/activate {"version":"v3_store_cctv"}` with the admin token. A failed load keeps the previous model. Check that `GET /api/health` shows `v3_store_cctv` |
+| **Model** (if a future candidate was activated) | Model Lab → activate `v3_store_cctv` (admin), or `POST /api/models/activate {"version":"v3_store_cctv"}`. A failed load keeps the previous model. Check that `GET /api/health` shows `v3_store_cctv` |
 | **Model file damaged or missing** | `Copy-Item models\backups\v3_store_cctv_20261012\best.pt models\litter_yolo\v3_store_cctv\best.pt`, then check the checksum. Alternatively `git checkout 574c7e1 -- models/litter_yolo/v3_store_cctv/best.pt` |
 | **Thresholds changed by a model's `recommended_settings`** (D-09) | Settings → Detection → set weak/candidate/confirmed back to 0.30 / 0.45 / 0.60 (production defaults), or restore the database from a backup |
 | **Data** | `stop-ldm`; copy `db\litter_monitor.db` from a backup to `storage\litter_monitor.db` (and `storage\alerts\…` if needed); `start-ldm` |

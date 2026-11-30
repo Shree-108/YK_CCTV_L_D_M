@@ -19,12 +19,10 @@ application code was changed.
 |---|---|---|
 | Database | `storage/litter_monitor.db` | `<DemoRoot>\storage\litter_monitor_demo.db` (`LM_DB_PATH`) |
 | Uploads, alerts, snapshots, job outputs | `storage/` | `<DemoRoot>\storage\` (`LM_STORAGE_DIR`) |
-| Login database | `storage/auth.db` | `<DemoRoot>\storage\auth_demo.db` (`LM_AUTH_DB_PATH`) |
 | Ground-truth labels / datasets | `dataset/` | `<DemoRoot>\dataset\` (`LM_DATASET_DIR`, empty) |
 | Model weights | `models/` | `<DemoRoot>\models\` (`LM_MODELS_DIR`): a copy of each model, SHA-256 checked against the original |
-| `.env` (SMTP, webhook, Telegram, CCTV credentials, admin token) | read | **not read** (`PYTHON_DOTENV_DISABLED=1`; the launcher refuses an old python-dotenv that ignores it) |
+| `.env` (SMTP, webhook, Telegram, CCTV credentials) | read | **not read** (`PYTHON_DOTENV_DISABLED=1`; the launcher refuses an old python-dotenv that ignores it) |
 | Notifications | as configured | none; the launcher stops if `/api/health` reports any provider configured |
-| Admin token | `ADMIN_API_TOKEN` from `.env` | a random demo token in `<DemoRoot>\demo_admin_token.txt` |
 | Cameras | `.env` | off (`LM_START_CAMERAS=false`); CCTV credentials removed |
 | Ports | 8000 / 3010 | 8100 / 3110 |
 | PID files, logs, UI build | `deploy\run\`, `deploy\logs\`, `.next-demo\` | `deploy\run\demo\`, `deploy\logs\demo\`, `deploy\run\demo\next-ui\` (all git-ignored) |

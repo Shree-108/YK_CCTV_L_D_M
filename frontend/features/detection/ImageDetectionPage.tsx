@@ -7,7 +7,7 @@ import type { Detection, ImageDetectResult } from '../../api/types'
 import { invalidate, useQuery } from '../../hooks/useQuery'
 import { cx, num } from '../../lib/format'
 import { confidenceText, detectionStatusOf } from '../../lib/litter'
-import { lockedFor, useApp } from '../../stores/app'
+import { useApp } from '../../stores/app'
 import { Button, PageHeader, Panel, Segmented, Toggle } from '../../components/ui/primitives'
 import { MetricCard } from '../../components/ui/kpi'
 import { DataTable } from '../../components/ui/table'
@@ -29,8 +29,7 @@ const BOX: Record<string, { color: string; dashed: boolean; thin: boolean }> = {
 }
 
 export default function ImageDetectionPage() {
-  const { toast, canOperate, role, loginOn } = useApp()
-  const opLock = lockedFor('operator', role, loginOn)
+  const { toast } = useApp()
   const settings = useQuery('settings', Api.settings)
   const [file, setFile] = useState<File | null>(null)
   const [src, setSrc] = useState<string | null>(null)
@@ -131,7 +130,7 @@ export default function ImageDetectionPage() {
             <StoreCameraSelect value={who} onChange={setWho} disabled={pending} />
             <DetectionSettingsForm cfg={cfg} setCfg={setCfg}>
               <Toggle label="Create alerts" checked={createAlerts} onChange={setCreateAlerts} description="Off = test only (detections are still recorded)." />
-              <Button variant="primary" icon={Play} disabled={!file || !canOperate} title={opLock} loading={pending} onClick={run} className="mt-1 w-full">Analyze Image</Button>
+              <Button variant="primary" icon={Play} disabled={!file} loading={pending} onClick={run} className="mt-1 w-full">Analyze Image</Button>
             </DetectionSettingsForm>
           </div>
         </Panel>

@@ -3,8 +3,7 @@
 Owner brief 2026-11-24: the ROI is computed automatically (image/video upload, live start, app start), so these routes
 are for inspecting and correcting it, never a required step.
 
-Permissions (backend/api/authz.py): reads and preview images = VIEWER; computing, approving, editing and clearing a
-camera's or the global ROI = ADMIN (camera configuration); an on-the-fly ROI for one uploaded image = OPERATOR.
+No route needs credentials (the application has no login).
 
 Records carry ``polygons`` ([{points, holes}], normalised 0..1). For the existing Cameras editor every response also
 has ``polygon`` / ``holes`` = the largest polygon. Precedence: request > manual > auto > global.
@@ -25,7 +24,6 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.api.authz import ADMIN, OPERATOR, VIEWER, actor_of
 from backend.api.deps import IMAGE_EXTS, check_camera_id, get_state
 from backend.cameras.manager import camera_source, open_capture
 from backend.services import roi_service as rs
@@ -115,7 +113,7 @@ def _edit(state: AppState, key: str, body: EditIn, actor: str) -> dict[str, Any]
 
 
 # ---------------------------------------------------------------- listing / global
-@router.get("/auto-roi", dependencies=VIEWER)
+@router.get("/auto-roi")
 def list_rois(state: AppState = Depends(get_state)) -> dict[str, Any]:
     doc = state.roi.store.all()
     return {"global": _compat(doc.get(rs.GLOBAL_KEY)),
@@ -125,14 +123,14 @@ def list_rois(state: AppState = Depends(get_state)) -> dict[str, Any]:
             "last_error": state.roi.last_error}
 
 
-@router.put("/auto-roi/global", dependencies=ADMIN)
+@router.put("/auto-roi/global")
 def set_global(body: EditIn, request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
-    rec = _edit(state, rs.GLOBAL_KEY, body, actor_of(request) or "")
+    rec = _edit(state, rs.GLOBAL_KEY, body, "")
     state.db.log_event("info", "auto_roi", "global ROI saved")
     return _out(rs.GLOBAL_KEY, rec, "global")
 
 
-@router.delete("/auto-roi/global", dependencies=ADMIN)
+@router.delete("/auto-roi/global")
 def clear_global(state: AppState = Depends(get_state)) -> dict[str, Any]:
     existed = state.roi.store.get(rs.GLOBAL_KEY) is not None
     state.roi.store.put(rs.GLOBAL_KEY, None)
@@ -141,7 +139,7 @@ def clear_global(state: AppState = Depends(get_state)) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------- one camera
-@router.get("/cameras/{cam_id}/auto-roi", dependencies=VIEWER)
+@router.get("/cameras/{cam_id}/auto-roi")
 def get_camera_roi(cam_id: str, state: AppState = Depends(get_state)) -> dict[str, Any]:
     """The camera's own ROI, or the global one it falls back to (``resolved_from`` says which)."""
     _camera(state, cam_id)
@@ -153,7 +151,7 @@ def get_camera_roi(cam_id: str, state: AppState = Depends(get_state)) -> dict[st
     return _out(cam_id, None, "none")
 
 
-@router.post("/cameras/{cam_id}/auto-roi", dependencies=ADMIN)
+@router.post("/cameras/{cam_id}/auto-roi")
 def compute_camera_roi(cam_id: str, body: Optional[ComputeIn] = None,
                        state: AppState = Depends(get_state)) -> dict[str, Any]:
     """Re-run now: ``vote_frames`` frames (a file source: spread over the whole video; a live source: over
@@ -178,26 +176,26 @@ def compute_camera_roi(cam_id: str, body: Optional[ComputeIn] = None,
     return {**_out(cam_id, rec, "camera"), "computed": True, "note": rec.get("note", "")}
 
 
-@router.post("/cameras/{cam_id}/auto-roi/approve", dependencies=ADMIN)
+@router.post("/cameras/{cam_id}/auto-roi/approve")
 def approve_camera_roi(cam_id: str, request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
     _camera(state, cam_id)
     rec = state.roi.store.update(cam_id, needs_review=False, approved=True, approved_at=rs.now_iso(),
-                                 approved_by=actor_of(request) or None, review_reason=None)
+                                 approved_by=None, review_reason=None)
     if rec is None:
         raise HTTPException(404, "No ROI saved for this camera")
     state.db.log_event("info", "auto_roi", "ROI approved", cam_id)
     return _out(cam_id, rec, "camera")
 
 
-@router.put("/cameras/{cam_id}/auto-roi", dependencies=ADMIN)
+@router.put("/cameras/{cam_id}/auto-roi")
 def edit_camera_roi(cam_id: str, body: EditIn, request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
     _camera(state, cam_id)
-    rec = _edit(state, cam_id, body, actor_of(request) or "")
+    rec = _edit(state, cam_id, body, "")
     state.db.log_event("info", "auto_roi", "ROI edited (manual): needs approval", cam_id)
     return _out(cam_id, rec, "camera")
 
 
-@router.delete("/cameras/{cam_id}/auto-roi", dependencies=ADMIN)
+@router.delete("/cameras/{cam_id}/auto-roi")
 def clear_camera_roi(cam_id: str, state: AppState = Depends(get_state)) -> dict[str, Any]:
     _camera(state, cam_id)
     existed = state.roi.store.get(cam_id) is not None
@@ -209,7 +207,7 @@ def clear_camera_roi(cam_id: str, state: AppState = Depends(get_state)) -> dict[
     return {"cleared": existed}
 
 
-@router.get("/cameras/{cam_id}/auto-roi/frame.jpg", dependencies=VIEWER)
+@router.get("/cameras/{cam_id}/auto-roi/frame.jpg")
 def camera_roi_frame(cam_id: str, state: AppState = Depends(get_state)) -> Response:
     """The (median) frame the ROI was computed on, without drawing - the editor draws the polygon itself."""
     check_camera_id(cam_id)
@@ -219,7 +217,7 @@ def camera_roi_frame(cam_id: str, state: AppState = Depends(get_state)) -> Respo
     return Response(p.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
-@router.get("/cameras/{cam_id}/auto-roi/overlay.jpg", dependencies=VIEWER)
+@router.get("/cameras/{cam_id}/auto-roi/overlay.jpg")
 def camera_roi_overlay(cam_id: str, state: AppState = Depends(get_state)) -> Response:
     check_camera_id(cam_id)
     p = state.roi.reference_path(cam_id)
@@ -233,7 +231,7 @@ def camera_roi_overlay(cam_id: str, state: AppState = Depends(get_state)) -> Res
 
 
 # ---------------------------------------------------------------- single image, no camera needed
-@router.post("/auto-roi/image", dependencies=OPERATOR)
+@router.post("/auto-roi/image")
 async def image_roi(file: UploadFile = File(...), polygon: Optional[str] = Form(None),
                     camera_id: Optional[str] = Form(None), state: AppState = Depends(get_state)) -> dict[str, Any]:
     """ROI for one image: request polygon(s) > the camera's ROI (manual > auto) > global > computed now (not saved

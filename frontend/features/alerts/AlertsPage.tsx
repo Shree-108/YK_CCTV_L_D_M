@@ -8,7 +8,7 @@ import { Api, type AlertQuery } from '../../api/endpoints'
 import type { Alert, AlertStatus, DismissReason } from '../../api/types'
 import { invalidate, useQuery } from '../../hooks/useQuery'
 import { ago, className as cls, dateTime, dayEndIso, dayStartIso, num, pct } from '../../lib/format'
-import { lockedFor, useApp } from '../../stores/app'
+import { useApp } from '../../stores/app'
 import { Badge, Button, Field, Input, PageHeader, Panel, Select, StatusBadge, Tabs } from '../../components/ui/primitives'
 import { Drawer } from '../../components/ui/overlay'
 import { DataTable } from '../../components/ui/table'
@@ -50,8 +50,7 @@ export default function AlertsPage() {
   const alerts = useQuery(tab === 'log' ? null : key, () => Api.alerts(q), { poll: 10000 })
   const counts = Object.fromEntries(STATUS_TABS.filter((t) => t.value !== 'log').map((t) => [t.value, useQuery(`alerts:count:${t.value}`, () => Api.alerts({ status: t.value === 'all' ? undefined : t.value, limit: 1 }), { poll: 15000 }).data?.total])) // eslint-disable-line react-hooks/rules-of-hooks
   const log = useQuery(tab === 'log' ? `alerts:dismissals:${offset}` : null, () => Api.dismissals(PAGE, offset), { poll: 15000 })
-  const { toast, canOperate, role, loginOn } = useApp()
-  const opLock = lockedFor('operator', role, loginOn)
+  const { toast } = useApp()
   useEffect(() => setOffset(0), [tab, JSON.stringify(f)]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const bulk = async (action: 'confirm' | 'dismiss') => {
@@ -94,11 +93,11 @@ export default function AlertsPage() {
             serverPage={{ offset, limit: PAGE, total: alerts.data?.total ?? 0, onChange: setOffset }}
             toolbar={selected.size > 0 ? <>
               <span className="text-[12px] text-fg-2">{selected.size} selected</span>
-              <Button size="sm" icon={CheckCheck} variant="primary" disabled={!canOperate} title={opLock} onClick={() => bulk('confirm')}>Confirm</Button>
+              <Button size="sm" icon={CheckCheck} variant="primary" onClick={() => bulk('confirm')}>Confirm</Button>
               <Select value={bulkReason} onChange={(e) => setBulkReason(e.target.value as DismissReason)} aria-label="Dismissal reason" className="w-44">
                 {DISMISS_REASONS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
               </Select>
-              <Button size="sm" icon={XCircle} variant="danger" disabled={!canOperate} title={opLock} onClick={() => bulk('dismiss')}>Dismiss</Button>
+              <Button size="sm" icon={XCircle} variant="danger" onClick={() => bulk('dismiss')}>Dismiss</Button>
             </> : <span className="text-[12px] text-fg-3">{alerts.data ? `${num(alerts.data.total)} alerts` : 'Loading…'}</span>}
             empty={alerts.data ? <EmptyState icon={ShieldCheck} compact title={tab === 'new' ? 'No new alerts' : 'No alerts match'} body="No confirmed litter events have been recorded for this filter." /> : <div className="p-3"><div className="skeleton h-24 rounded-md" /></div>}
             columns={[
@@ -125,8 +124,7 @@ export default function AlertsPage() {
 }
 
 export function AlertDrawer({ id, onClose }: { id: number | null; onClose: () => void }) {
-  const { toast, canOperate, role, loginOn } = useApp()
-  const opLock = lockedFor('operator', role, loginOn)
+  const { toast } = useApp()
   const a = useQuery(id ? `alerts:one:${id}` : null, () => Api.alert(id!))
   const tl = useQuery(id ? `alerts:timeline:${id}` : null, () => Api.alertTimeline(id!))
   const [notes, setNotes] = useState('')
@@ -177,9 +175,9 @@ export function AlertDrawer({ id, onClose }: { id: number | null; onClose: () =>
         <Select value={reason} onChange={(e) => setReason(e.target.value as DismissReason)} aria-label="Dismissal reason" className="w-44">
           {DISMISS_REASONS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
         </Select>
-        <Button icon={XCircle} variant="danger" loading={busy === 'dismiss'} disabled={!canOperate || al.status === 'dismissed'} title={opLock} onClick={() => decide('dismiss')}>Dismiss</Button>
-        <Button icon={Check} variant="primary" loading={busy === 'confirm'} disabled={!canOperate || al.status === 'confirmed'} title={opLock} onClick={() => decide('confirm')}>Confirm</Button>
-        <Button icon={CheckCheck} variant="ghost" loading={busy === 'resolved'} disabled={!canOperate || al.status === 'resolved'} title={opLock} onClick={() => update({ status: 'resolved' }, 'resolved')}>Cleaned up</Button>
+        <Button icon={XCircle} variant="danger" loading={busy === 'dismiss'} disabled={al.status === 'dismissed'} onClick={() => decide('dismiss')}>Dismiss</Button>
+        <Button icon={Check} variant="primary" loading={busy === 'confirm'} disabled={al.status === 'confirmed'} onClick={() => decide('confirm')}>Confirm</Button>
+        <Button icon={CheckCheck} variant="ghost" loading={busy === 'resolved'} disabled={al.status === 'resolved'} onClick={() => update({ status: 'resolved' }, 'resolved')}>Cleaned up</Button>
       </>}>
       {a.error ? <ErrorState error={a.error} onRetry={a.refetch} compact /> : !al ? <div className="skeleton aspect-video rounded-md" /> : (
         <div className="flex flex-col gap-4">
@@ -227,7 +225,7 @@ export function AlertDrawer({ id, onClose }: { id: number | null; onClose: () =>
               placeholder="e.g. cleaned by staff at 14:40; wind-blown from bin area"
               className="w-full rounded-md border border-line bg-panel-2 p-2 text-[13px] text-fg placeholder:text-fg-3 focus:border-info focus:outline-none" />
             <div className="mt-1.5 flex justify-end">
-              <Button size="sm" disabled={!canOperate || notes === (al.notes ?? '')} title={opLock} loading={busy === 'notes saved'} onClick={() => update({ notes }, 'notes saved')}>Save notes</Button>
+              <Button size="sm" disabled={notes === (al.notes ?? '')} loading={busy === 'notes saved'} onClick={() => update({ notes }, 'notes saved')}>Save notes</Button>
             </div>
           </div>
         </div>

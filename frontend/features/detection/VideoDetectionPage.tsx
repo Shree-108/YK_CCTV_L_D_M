@@ -12,7 +12,7 @@ import { RegionOverlay, RegionToggle } from '../../components/vision/Overlay'
 import { invalidate, useQuery } from '../../hooks/useQuery'
 import { dateTime, duration, num, pct } from '../../lib/format'
 import { INTERVAL_OPTIONS, intervalSeconds, recordingStartValue, type IntervalChoice } from '../../lib/litter'
-import { lockedFor, useApp } from '../../stores/app'
+import { useApp } from '../../stores/app'
 import { Badge, Button, Field, Input, PageHeader, Panel, Select, StatusBadge } from '../../components/ui/primitives'
 import { MetricCard } from '../../components/ui/kpi'
 import { DataTable } from '../../components/ui/table'
@@ -26,8 +26,7 @@ import { AnalysisInfo, LitterReportPanel, ScreenshotGallery } from './VideoEvide
 const ACCEPT = 'video/mp4,video/quicktime,video/x-msvideo,video/x-matroska,video/webm,.mkv,.avi,.m4v'
 
 export default function VideoDetectionPage({ embedded = false }: { embedded?: boolean } = {}) {
-  const { toast, canOperate, role, loginOn } = useApp()
-  const opLock = lockedFor('operator', role, loginOn)
+  const { toast } = useApp()
   const settings = useQuery('settings', Api.settings)
   const [file, setFile] = useState<File | null>(null)
   const [preview, setPreview] = useState<string | null>(null)
@@ -114,7 +113,7 @@ export default function VideoDetectionPage({ embedded = false }: { embedded?: bo
             <div className="flex flex-col gap-3">
               <ProcessingBanner status="FAILED" detail={j!.error ?? 'The analysis did not complete.'} />
               <p className="text-[12.5px] text-fg-3">No detection or summary CSV was produced. Nothing about litter can be concluded from this video.</p>
-              {file && <Button icon={Play} className="self-start" disabled={!canOperate} title={opLock} loading={submitting} onClick={submit}>Try again</Button>}
+              {file && <Button icon={Play} className="self-start" loading={submitting} onClick={submit}>Try again</Button>}
             </div>
           ) : done ? (
             <ProcessedVideo jobId={j!.id} src={jobFile(j!, 'video')} roi={j!.result?.stats?.roi ?? null}
@@ -158,7 +157,7 @@ export default function VideoDetectionPage({ embedded = false }: { embedded?: bo
                 </div>
                 <p className="mt-2 text-[11px] text-fg-3">A track becomes a litter event (DETECTED) after “min hits” detections within the last “window” analysed frames.</p>
               </details>
-              <Button variant="primary" icon={Play} disabled={!file || running || !canOperate || !!iv.error || recBad} title={opLock} loading={submitting} onClick={submit} className="w-full">Analyze Video</Button>
+              <Button variant="primary" icon={Play} disabled={!file || running || !!iv.error || recBad} loading={submitting} onClick={submit} className="w-full">Analyze Video</Button>
             </DetectionSettingsForm>
           </div>
         </Panel>

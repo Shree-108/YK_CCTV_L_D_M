@@ -1,12 +1,11 @@
-"""Shared API dependencies: app state, admin auth, safe uploads."""
+"""Shared API dependencies: app state, safe uploads."""
 from __future__ import annotations
 
-import hmac
 import re
 import uuid
 from pathlib import Path
 
-from fastapi import Depends, Header, HTTPException, Request, UploadFile
+from fastapi import HTTPException, Request, UploadFile
 
 from backend.services.state import AppState
 
@@ -17,18 +16,6 @@ CAMERA_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{1,40}$")
 
 def get_state(request: Request) -> AppState:
     return request.app.state.app_state
-
-
-def require_admin(authorization: str | None = Header(default=None),
-                  x_admin_token: str | None = Header(default=None),
-                  state: AppState = Depends(get_state)) -> None:
-    expected = state.cfg.admin_token
-    if not expected:
-        raise HTTPException(503, "Admin functions are disabled: set ADMIN_API_TOKEN in the server's .env")
-    supplied = x_admin_token or (authorization[7:] if authorization and authorization.lower().startswith("bearer ")
-                                 else None)
-    if not supplied or not hmac.compare_digest(supplied.encode(), expected.encode()):
-        raise HTTPException(401, "Invalid or missing admin token", headers={"WWW-Authenticate": "Bearer"})
 
 
 def safe_display_name(name: str | None) -> str:

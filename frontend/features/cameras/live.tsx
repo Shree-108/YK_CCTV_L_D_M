@@ -9,7 +9,7 @@ import type { Camera, Detection, LiveFrame } from '../../api/types'
 import { invalidate, useMutation, useQuery } from '../../hooks/useQuery'
 import { cx, dayStartIso, downloadBlob, num, todayLocal } from '../../lib/format'
 import { useApp } from '../../stores/app'
-import { Button, Dot, KeyValue, Panel, StatusBadge, Unavailable } from '../../components/ui/primitives'
+import { Button, Dot, KeyValue, Panel, StatusBadge } from '../../components/ui/primitives'
 import { Drawer } from '../../components/ui/overlay'
 import { ImageOverlay, STATUS_COLOR, type OverlayBox } from '../../components/vision/Overlay'
 
@@ -176,7 +176,7 @@ function TileBtn({ label, onClick, children, disabled }: { label: string; onClic
 
 // ---------------------------------------------------------------- camera detail drawer
 export function CameraDrawer({ cam, onClose }: { cam: Camera | null; onClose: () => void }) {
-  const { isAdmin, toast } = useApp()
+  const { toast } = useApp()
   const today = todayLocal()
   const stats = useQuery(cam ? `analytics:cam:${cam.id}:${today}` : null, () => Api.analytics({ camera_id: cam!.id, start: dayStartIso(today) }))
   const settings = useQuery('settings', Api.settings)
@@ -223,27 +223,25 @@ export function CameraDrawer({ cam, onClose }: { cam: Camera | null; onClose: ()
         </Panel>
         <Panel title="Confirmation threshold">
           <div className="flex items-center gap-3">
-            <input type="range" min={0.2} max={0.95} step={0.05} aria-label="Confirmation threshold" disabled={!isAdmin}
+            <input type="range" min={0.2} max={0.95} step={0.05} aria-label="Confirmation threshold"
               value={thr ?? effective ?? 0.6} onChange={(e) => setThr(Number(e.target.value))} className="flex-1" />
             <span className="tabular w-12 text-right font-mono">{(thr ?? effective ?? 0).toFixed(2)}</span>
-            <Button size="sm" variant="primary" disabled={!isAdmin || thr === null} loading={save.pending}
+            <Button size="sm" variant="primary" disabled={thr === null} loading={save.pending}
               onClick={async () => {
                 const r = await save.run(cam.id, thr!)
                 if (r) { toast({ tone: 'ok', title: 'Threshold saved', body: `${cam.id}: ${thr!.toFixed(2)}` }); invalidate('cameras'); setThr(null) }
                 else toast({ tone: 'crit', title: 'Could not save threshold', body: save.error?.message })
               }}>Save</Button>
           </div>
-          <p className="mt-1 text-[11px] text-fg-3">{camConf !== undefined ? 'Camera override active.' : 'Using the global threshold.'} {!isAdmin && 'Sign in as admin (Settings → Security) to change it.'}</p>
+          <p className="mt-1 text-[11px] text-fg-3">{camConf !== undefined ? 'Camera override active.' : 'Using the global threshold.'}</p>
         </Panel>
         <div className="flex flex-wrap gap-2">
-          <Button icon={RefreshCw} loading={restart.pending} disabled={!isAdmin || !cam.enabled}
-            title={!isAdmin ? 'Admin sign-in required' : undefined}
+          <Button icon={RefreshCw} loading={restart.pending} disabled={!cam.enabled}
             onClick={async () => {
               const r = await restart.run(cam.id)
               toast(r ? { tone: 'ok', title: `Stream ${cam.id} restarted` } : { tone: 'crit', title: 'Restart failed', body: restart.error?.message })
               invalidate('cameras')
             }}>Restart stream</Button>
-          {!isAdmin && <Unavailable>admin actions locked</Unavailable>}
         </div>
       </div>
     </Drawer>

@@ -28,11 +28,10 @@ export const Api = {
   classes: () => api<{ classes: ClassInfo[] }>('/api/classes'),
   events: (limit = 100, camera_id?: string) => api<{ events: SystemEvent[] }>(`/api/events${qs({ limit, camera_id })}`),
   search: (q: string) => api<SearchResult>(`/api/search${qs({ q })}`),
-  authCheck: () => api<{ admin: boolean }>('/api/auth/check', { admin: true }),
 
   stores: () => api<{ stores: Store[] }>('/api/stores'),
-  createStore: (body: { id: string; name: string }) => api<Store>('/api/stores', { method: 'POST', body, admin: true }),
-  updateStore: (id: string, body: { name: string }) => api<Store>(`/api/stores/${encodeURIComponent(id)}`, { method: 'PUT', body, admin: true }),
+  createStore: (body: { id: string; name: string }) => api<Store>('/api/stores', { method: 'POST', body }),
+  updateStore: (id: string, body: { name: string }) => api<Store>(`/api/stores/${encodeURIComponent(id)}`, { method: 'PUT', body }),
 
   cameras: () => api<{ cameras: Camera[] }>('/api/cameras'),
   camera: (id: string) => api<Camera>(`/api/cameras/${encodeURIComponent(id)}`),

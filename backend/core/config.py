@@ -43,7 +43,6 @@ class AppConfig:
     db_path: Path = field(default_factory=lambda: _env_path("LM_DB_PATH", PROJECT_ROOT / "storage" / "litter_monitor.db"))
     class_metadata_path: Path = field(
         default_factory=lambda: _env_path("LM_CLASS_METADATA", PROJECT_ROOT / "backend" / "core" / "class_metadata.json"))
-    admin_token: str | None = field(default_factory=lambda: os.getenv("ADMIN_API_TOKEN") or None)
     max_image_mb: int = field(default_factory=lambda: _env_int("MAX_IMAGE_UPLOAD_MB", 25))
     max_video_mb: int = field(default_factory=lambda: _env_int("MAX_VIDEO_UPLOAD_MB", 500))
     cors_origins: list[str] = field(default_factory=lambda: [
@@ -53,16 +52,6 @@ class AppConfig:
     start_cameras: bool = field(default_factory=lambda: os.getenv("LM_START_CAMERAS", "false").lower() == "true")
     # /docs, /redoc and /openapi.json are off unless explicitly enabled (keep them off on a public server)
     enable_api_docs: bool = field(default_factory=lambda: os.getenv("LM_ENABLE_API_DOCS", "false").lower() == "true")
-    # Login / sessions. ON by default: every route needs a signed-in role (api/authz.py). "off" is for tests only.
-    auth_mode: str = field(default_factory=lambda: os.getenv("LM_AUTH_MODE", "on").strip().lower())
-    auth_db_path: Path = field(default_factory=lambda: _env_path("LM_AUTH_DB_PATH", PROJECT_ROOT / "storage" / "auth.db"))
-    auth_idle_minutes: int = field(default_factory=lambda: _env_int("LM_AUTH_IDLE_MINUTES", 30))
-    auth_max_session_hours: int = field(default_factory=lambda: _env_int("LM_AUTH_MAX_SESSION_HOURS", 12))
-    auth_max_failures: int = field(default_factory=lambda: _env_int("LM_AUTH_MAX_FAILURES", 5))
-    auth_lockout_minutes: int = field(default_factory=lambda: _env_int("LM_AUTH_LOCKOUT_MINUTES", 15))
-    auth_min_password_length: int = field(default_factory=lambda: _env_int("LM_AUTH_MIN_PASSWORD_LENGTH", 12))
-    # Secure cookie flag: auto = only when the request arrived over HTTPS; true/false force it
-    auth_cookie_secure: str = field(default_factory=lambda: os.getenv("LM_AUTH_COOKIE_SECURE", "auto").strip().lower())
     # ai_garbage_detection import CSV (backend/services/garbage_export.py). OFF by default: when on, every finished
     # four-screenshot job / video analysis is also exported (a failed export never fails the analysis).
     garbage_export_mode: str = field(default_factory=lambda: os.getenv("LDM_GARBAGE_EXPORT", "off").strip().lower())
@@ -99,15 +88,6 @@ class AppConfig:
             raise ValueError(f"LDM_GARBAGE_EXPORT must be 'off' or 'on' (got {self.garbage_export_mode!r})")
         if self.roi_mode not in ("off", "on"):
             raise ValueError(f"LDM_ROI must be 'off' or 'on' (got {self.roi_mode!r})")
-        if self.auth_mode not in ("off", "on"):
-            raise ValueError(f"LM_AUTH_MODE must be 'off' or 'on' (got {self.auth_mode!r})")
-        if self.auth_cookie_secure not in ("auto", "true", "false"):
-            raise ValueError(f"LM_AUTH_COOKIE_SECURE must be auto, true or false (got {self.auth_cookie_secure!r})")
-        for name in ("auth_idle_minutes", "auth_max_session_hours", "auth_max_failures", "auth_lockout_minutes"):
-            if getattr(self, name) < 1:
-                raise ValueError(f"{name} must be at least 1")
-        if self.auth_min_password_length < 8:
-            raise ValueError("LM_AUTH_MIN_PASSWORD_LENGTH must be at least 8")
 
     @property
     def alerts_dir(self) -> Path:

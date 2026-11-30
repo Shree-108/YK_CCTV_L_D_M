@@ -20,7 +20,7 @@ type Tab = 'installed' | 'training' | 'evaluation' | 'deployment' | 'versions'
 export default function ModelLabPage() {
   const params = useSearchParams()
   const router = useRouter()
-  const { isAdmin, toast } = useApp()
+  const { toast } = useApp()
   const models = useQuery('models', Api.models)
   const events = useQuery('events:models', () => Api.events(300))
   const [tab, setTab] = useState<Tab>('installed')
@@ -67,7 +67,7 @@ export default function ModelLabPage() {
             <EmptyState icon={Boxes} title="No models registered" body="Register a training run from the Training tab, or place a model folder in models/litter_yolo/." />
           ) : (
             <div className="grid gap-3 lg:grid-cols-2 2xl:grid-cols-3">
-              {list.map((m) => <ModelCard key={m.version} m={m} isAdmin={isAdmin} onOpen={() => router.replace(`/model-lab?v=${encodeURIComponent(m.version)}`)} onDeploy={() => setDeploy(m)} />)}
+              {list.map((m) => <ModelCard key={m.version} m={m} onOpen={() => router.replace(`/model-lab?v=${encodeURIComponent(m.version)}`)} onDeploy={() => setDeploy(m)} />)}
             </div>
           ))}
           {tab === 'training' && (
@@ -78,7 +78,7 @@ export default function ModelLabPage() {
                 Starting training from the UI is not available: this machine has no GPU and training must not compete with live inference.
                 Register a finished run to make it a deployable model version.
               </div>
-              <ExperimentsTable onRegister={isAdmin ? setRegister : undefined} />
+              <ExperimentsTable onRegister={setRegister} />
             </Panel>
           )}
           {tab === 'evaluation' && (
@@ -104,12 +104,10 @@ export default function ModelLabPage() {
                   { key: 's', header: 'State', cell: (m) => m.active ? <StatusBadge status="active" /> : <Badge>standby</Badge> },
                   { key: 'reg', header: 'Registered', cell: (m) => dateTime(m.registered_at) },
                   { key: 'a', header: 'Action', cell: (m) => m.active ? <span className="text-fg-3">serving</span> : (
-                    <Button size="sm" icon={m.registered_at < (list.find((x) => x.active)?.registered_at ?? '') ? Undo2 : Rocket} disabled={!isAdmin || !m.file_exists}
-                      title={!isAdmin ? 'Admin sign-in required' : undefined} onClick={() => setDeploy(m)}>
+                    <Button size="sm" icon={m.registered_at < (list.find((x) => x.active)?.registered_at ?? '') ? Undo2 : Rocket} disabled={!m.file_exists} onClick={() => setDeploy(m)}>
                       {m.registered_at < (list.find((x) => x.active)?.registered_at ?? '') ? 'Rollback to' : 'Deploy'}
                     </Button>) },
                 ]} />
-              {!isAdmin && <p className="mt-2 text-[11px] text-fg-3">Sign in as admin (Settings → Security) to deploy or roll back.</p>}
             </Panel>
           )}
           {tab === 'versions' && (
@@ -135,7 +133,7 @@ export default function ModelLabPage() {
   )
 }
 
-function ModelCard({ m, onOpen, onDeploy, isAdmin }: { m: ModelInfo; onOpen: () => void; onDeploy: () => void; isAdmin: boolean }) {
+function ModelCard({ m, onOpen, onDeploy }: { m: ModelInfo; onOpen: () => void; onDeploy: () => void }) {
   const ev = m.latest_evaluation?.overall
   const full = useQuery(m.latest_evaluation ? `eval:${m.latest_evaluation.id}` : null, () => Api.evaluation(m.latest_evaluation!.id))
   const metric = (label: string, v: number | null | undefined, val?: number | null) => (
@@ -183,7 +181,7 @@ function ModelCard({ m, onOpen, onDeploy, isAdmin }: { m: ModelInfo; onOpen: () 
         <Button size="sm" onClick={onOpen}>Open</Button>
         <Link href={`/evaluation?model=${encodeURIComponent(m.version)}`}><Button size="sm" icon={BarChart3}>Evaluate</Button></Link>
         <Link href="/models"><Button size="sm" icon={GitCompare}>Compare</Button></Link>
-        <Button size="sm" variant="primary" icon={Rocket} disabled={m.active || !isAdmin || !m.file_exists} title={!isAdmin ? 'Admin sign-in required' : undefined} onClick={onDeploy}>{m.active ? 'Deployed' : 'Deploy'}</Button>
+        <Button size="sm" variant="primary" icon={Rocket} disabled={m.active || !m.file_exists} onClick={onDeploy}>{m.active ? 'Deployed' : 'Deploy'}</Button>
         <Button size="sm" variant="ghost" icon={Archive} disabled title="Archiving is not supported by the backend; versions are kept on disk">Archive</Button>
       </footer>
     </section>

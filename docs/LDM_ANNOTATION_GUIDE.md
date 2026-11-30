@@ -97,13 +97,12 @@ one and it has no drawn boxes, change it to `no`.
 
 ### 6a. Recommended: the app's Ground Truth page (already installed)
 
-1. Start the app, open **Settings → Security** and sign in as admin with the `ADMIN_API_TOKEN` from `.env`.
-2. Open **Ground Truth** and choose dataset `ldm_v4_workspace`.
-3. Pick an image (follow `annotation_queue.csv`).
-4. Choose **Class for new boxes**, click **Add box**, then click two opposite corners of the object. Repeat for
+1. Start the app, open **Ground Truth** and choose dataset `ldm_v4_workspace`.
+2. Pick an image (follow `annotation_queue.csv`).
+3. Choose **Class for new boxes**, click **Add box**, then click two opposite corners of the object. Repeat for
    every item.
-5. Click **Save labels**, with no boxes if there is no litter. The previous version is kept as `.txt.bak`.
-6. After each sitting, run:
+4. Click **Save labels**, with no boxes if there is no litter. The previous version is kept as `.txt.bak`.
+5. After each sitting, run:
 
 ```bash
 python -m training.ldm_review sync

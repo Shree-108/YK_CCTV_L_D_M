@@ -19,7 +19,7 @@ from backend.services.pipeline import detect_image, detect_video
 from .conftest import V1_MODEL, V1_NEG_IMAGES, V1_TEST_IMAGES, needs_v1
 
 pytestmark = needs_v1
-AUTH = {"Authorization": "Bearer test-admin-token"}
+AUTH: dict[str, str] = {}          # the API has no authentication: no credentials are sent
 DS = "cctv_litter_dataset_v1"
 
 

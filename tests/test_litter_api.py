@@ -22,7 +22,7 @@ from backend.services import litter_reports as lr
 from .conftest import V3_VERSION, needs_v3
 
 pytestmark = [needs_v3, pytest.mark.filterwarnings("ignore::DeprecationWarning")]
-AUTH = {"Authorization": "Bearer test-admin-token"}
+AUTH: dict[str, str] = {}          # the API has no authentication: no credentials are sent
 PROCESSING = ("COMPLETED_LITTER_DETECTED", "COMPLETED_NO_LITTER_DETECTED")
 DETECTION_STATUSES = {"DETECTED", "TRACKED", "UNDER_REVIEW", "REJECTED"}
 

@@ -4,17 +4,16 @@ import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  AlertTriangle, ArrowRight, Bell, ChevronDown, ChevronsLeft, ChevronsRight, CornerDownLeft, Cpu, LogOut, Menu, Search, Settings as SettingsIcon, X,
+  AlertTriangle, ArrowRight, Bell, ChevronsLeft, ChevronsRight, CornerDownLeft, Cpu, Menu, Search, Settings as SettingsIcon, X,
 } from 'lucide-react'
 import { API_BASE } from '../../api/client'
 import { Api } from '../../api/endpoints'
 import type { SearchResult } from '../../api/types'
-import { useAuth } from '../../features/auth/AuthGate'
 import { useQuery } from '../../hooks/useQuery'
 import { ago, cx, className as cls, pct } from '../../lib/format'
 import { BRAND, MODULE_NAME } from '../../lib/module'
 import { asset } from '../../lib/paths'
-import { useApp, type UiRole } from '../../stores/app'
+import { useApp } from '../../stores/app'
 import { Dot, IconButton, Kbd } from '../ui/primitives'
 import { Drawer, Toaster } from '../ui/overlay'
 import { EmptyState } from '../ui/states'
@@ -277,67 +276,6 @@ function NotificationCenter({ open, onClose }: { open: boolean; onClose: () => v
 }
 
 // ---------------------------------------------------------------- top bar
-const ROLE_LABEL: Record<UiRole, string> = { viewer: 'Viewer', operator: 'Operator', admin: 'Admin' }
-const ROLE_INITIALS: Record<UiRole, string> = { viewer: 'VW', operator: 'OP', admin: 'AD' }
-const ROLE_HINT: Record<UiRole, string> = {
-  viewer: 'Viewer: read-only access.',
-  operator: 'Operator: view, run detections and review alerts.',
-  admin: 'Admin: full access, including configuration and exports.',
-}
-
-/** Signed-in user (login on) or the current UI role (login off), with role details and sign-out. */
-function ProfileMenu() {
-  const { role, loginOn, tokenAdmin } = useApp()
-  const auth = useAuth()
-  const [open, setOpen] = useState(false)
-  const [signingOut, setSigningOut] = useState(false)
-  const ref = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!open) return
-    const close = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false) }
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
-    document.addEventListener('mousedown', close)
-    document.addEventListener('keydown', esc)
-    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', esc) }
-  }, [open])
-  const user = auth.status === 'signed_in' ? auth.user : null
-  const name = user?.username ?? ROLE_LABEL[role]
-  const initials = user ? user.username.slice(0, 2).toUpperCase() : ROLE_INITIALS[role]
-  return (
-    <div ref={ref} className="relative">
-      <button onClick={() => setOpen((v) => !v)} aria-haspopup="menu" aria-expanded={open} aria-label={`Account: ${name}, role ${ROLE_LABEL[role]}`}
-        className="flex h-9 items-center gap-2 rounded-md pl-1 pr-1.5 text-left hover:bg-hover">
-        <span className={cx('flex size-7 items-center justify-center rounded-full text-[11px] font-semibold', role === 'admin' ? 'bg-exp-bg text-exp' : 'bg-info-bg text-fg')}>{initials}</span>
-        <span className="hidden min-w-0 flex-col leading-tight xl:flex">
-          <span className="max-w-[120px] truncate text-[12.5px] font-medium text-fg">{name}</span>
-          <span className="text-[10.5px] text-fg-3">{user ? user.role : ROLE_LABEL[role]}</span>
-        </span>
-        <ChevronDown className="hidden size-3.5 text-fg-3 xl:block" aria-hidden />
-      </button>
-      {open && (
-        <div role="menu" className="absolute right-0 z-40 mt-1.5 w-64 rounded-lg border border-line bg-elev p-1.5 shadow-[var(--shadow)]">
-          <div className="border-b border-line px-2.5 pb-2.5 pt-1.5">
-            <div className="truncate text-[13px] font-medium text-fg">{user ? `Signed in as ${user.username}` : `Role: ${ROLE_LABEL[role]}`}</div>
-            <div className="mt-0.5 text-[11.5px] text-fg-3">
-              {ROLE_HINT[role]}{tokenAdmin ? ' (admin token)' : loginOn ? '' : ' Sign in as admin in Settings → Security.'}
-            </div>
-          </div>
-          <Link role="menuitem" href="/settings?tab=security" onClick={() => setOpen(false)}
-            className="mt-1 flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[13px] text-fg-2 hover:bg-hover hover:text-fg">
-            <SettingsIcon className="size-3.5" aria-hidden /> Role &amp; security
-          </Link>
-          {user && (
-            <button role="menuitem" disabled={signingOut} onClick={async () => { setSigningOut(true); await auth.signOut() }}
-              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] text-fg-2 hover:bg-hover hover:text-fg disabled:opacity-50">
-              <LogOut className="size-3.5" aria-hidden /> Sign out
-            </button>
-          )}
-        </div>
-      )}
-    </div>
-  )
-}
-
 function Topbar() {
   const pathname = usePathname()
   const item = navFor(pathname)
@@ -389,8 +327,6 @@ function Topbar() {
         <Link href="/settings" aria-label="Settings" title="Settings" className="hidden size-8 items-center justify-center rounded-md text-fg-2 hover:bg-hover hover:text-fg sm:inline-flex">
           <SettingsIcon className="size-4" aria-hidden />
         </Link>
-        <span className="mx-1 hidden h-6 w-px bg-line sm:block" aria-hidden />
-        <ProfileMenu />
       </div>
       <NotificationCenter open={notifOpen} onClose={() => setNotifOpen(false)} />
     </header>

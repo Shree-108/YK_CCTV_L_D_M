@@ -15,19 +15,6 @@ const ICONS: Record<string, typeof Server> = {
 }
 
 export default function SystemHealthPage() {
-  const { isAdmin, loginOn } = useApp()
-  if (loginOn && !isAdmin) {
-    return (
-      <div className="flex flex-col gap-3">
-        <PageHeader title="System health" description="Live checks of every service." />
-        <Panel><EmptyState title="Administrators only" body="Detailed system diagnostics are available to administrators." /></Panel>
-      </div>
-    )
-  }
-  return <SystemHealthDetails />
-}
-
-function SystemHealthDetails() {
   const sys = useQuery('system:health', Api.systemHealth, { poll: 10000 })
   const health = useQuery('health', Api.health, { poll: 10000 })
   const events = useQuery('events:system', () => Api.events(100), { poll: 15000 })
@@ -78,7 +65,6 @@ function SystemHealthDetails() {
               <dt className="text-fg-3">Device</dt><dd className="font-mono text-fg">{h.model?.device ?? '—'}</dd>
               <dt className="text-fg-3">Cameras</dt><dd className="text-fg">{h.cameras.online}/{h.cameras.running} running online · {h.cameras.configured} configured</dd>
               <dt className="text-fg-3">Event stream</dt><dd className="text-fg">{stream}{lastSummaryAt ? ` · last ${dateTime(lastSummaryAt)}` : ''}</dd>
-              <dt className="text-fg-3">Admin API</dt><dd className="text-fg">{h.admin_enabled ? 'enabled (token set)' : 'disabled (no ADMIN_API_TOKEN)'}</dd>
             </dl>
           )}
         </Panel>

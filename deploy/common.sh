@@ -2,15 +2,16 @@
 #
 # common.sh - functions shared by deploy/server-setup.sh and deploy/deploy.sh (sourced, never run directly).
 # Ported from the uniform project's deploy scripts (YK_CCTV_U_D_M) and adapted to the litter app:
-# LM_* data paths, the litter_monitor / auth SQLite databases, the v3_store_cctv model checksum, the
-# monitored-region (ROI) segmenter. Public access goes through Nginx (deploy/nginx/yk-cctv.conf) and the app's login.
+# LM_* data paths, the litter_monitor SQLite database, the v3_store_cctv model checksum, the
+# monitored-region (ROI) segmenter. The app has no login: access is limited by Nginx (deploy/nginx/yk-cctv.conf:
+# loopback / SSH tunnel and private / VPN ranges only) and the firewall.
 #
 # The calling script sets the configuration variables (APP_DIR, APP_PORT, WEB_PORT, ...) before sourcing.
 
 say()  { echo "==> $*"; }
 warn() { echo "WARNING: $*" >&2; }
 
-STORAGE_DIR=""; DB_PATH=""; AUTH_DB_PATH=""; MODELS_DIR=""; LAST_BACKUP=""
+STORAGE_DIR=""; DB_PATH=""; MODELS_DIR=""; LAST_BACKUP=""
 
 pyexec() {   # the app's Python when the venv exists, else the system python3 (snippets use the stdlib only)
   if [[ -x "$APP_DIR/.venv/bin/python" ]]; then "$APP_DIR/.venv/bin/python" "$@"; else python3 "$@"; fi
@@ -79,13 +80,12 @@ app_env() {   # the value the API sees for KEY ($1): process environment first, 
 
 resolve_paths() {   # where the app really keeps its data - same rules as backend/core/config.py
   local line
-  STORAGE_DIR=""; DB_PATH=""; AUTH_DB_PATH=""; MODELS_DIR=""
+  STORAGE_DIR=""; DB_PATH=""; MODELS_DIR=""
   while IFS= read -r line; do
     line="${line%$'\r'}"
     case "$line" in
       STORAGE_DIR=*)  STORAGE_DIR="${line#*=}" ;;
       DB_PATH=*)      DB_PATH="${line#*=}" ;;
-      AUTH_DB_PATH=*) AUTH_DB_PATH="${line#*=}" ;;
       MODELS_DIR=*)   MODELS_DIR="${line#*=}" ;;
     esac
   done < <(pyexec - "$APP_DIR" <<'PY'
@@ -111,7 +111,6 @@ path = lambda v, default: (lambda p: p if p.is_absolute() else root / p)(Path(v)
 # backend/core/config.py: every default is relative to the project root (not to LM_STORAGE_DIR)
 print(f"STORAGE_DIR={path(get('LM_STORAGE_DIR'), root / 'storage').as_posix()}")
 print(f"DB_PATH={path(get('LM_DB_PATH'), root / 'storage' / 'litter_monitor.db').as_posix()}")
-print(f"AUTH_DB_PATH={path(get('LM_AUTH_DB_PATH'), root / 'storage' / 'auth.db').as_posix()}")
 print(f"MODELS_DIR={path(get('LM_MODELS_DIR'), root / 'models').as_posix()}")
 PY
 )
@@ -127,7 +126,7 @@ ensure_runtime_dirs() {
   local d
   for d in "$STORAGE_DIR" "$STORAGE_DIR/alerts" "$STORAGE_DIR/videos" "$STORAGE_DIR/uploads" "$STORAGE_DIR/media" \
            "$STORAGE_DIR/sampled" "$STORAGE_DIR/hard_examples" "$STORAGE_DIR/exports" \
-           "$(dirname "$DB_PATH")" "$(dirname "$AUTH_DB_PATH")" "$MODELS_DIR/litter_yolo"; do
+           "$(dirname "$DB_PATH")" "$MODELS_DIR/litter_yolo"; do
     mkdir -p "$d"
   done
 }
@@ -203,16 +202,11 @@ build_frontend() {
 
 # ---------------------------------------------------------------------------------------- env checks
 check_env() {   # $1 = strict (stop on problems) | warn ; prints key NAMES and paths, never values
-  local mode="$1" auth cams s3 problems=()
+  local mode="$1" cams s3 problems=()
   if [[ ! -f "$APP_DIR/.env" ]]; then
     problems+=("$APP_DIR/.env is missing. Create it from .env.example (see deploy/SERVER_DEPLOY.md, step 3).")
   else
     [[ "$(stat -c %a "$APP_DIR/.env")" =~ ^[67]00$ ]] || warn ".env is readable by other users: chmod 600 $APP_DIR/.env"
-  fi
-
-  auth="$(app_env LM_AUTH_MODE)"
-  if [[ "${auth,,}" == "off" ]]; then
-    problems+=("LM_AUTH_MODE=off in .env: login would be disabled and the public API open. Set LM_AUTH_MODE=on.")
   fi
 
   cams="$(app_env LM_START_CAMERAS)"
@@ -233,7 +227,7 @@ check_env() {   # $1 = strict (stop on problems) | warn ; prints key NAMES and p
     for p in "${problems[@]}"; do msg+=$'\n'"  - $p"; done
     if [[ "$mode" == "strict" ]]; then die "Configuration problems:$msg"; else warn "Configuration problems:$msg"; fi
   fi
-  say "Data locations: storage $STORAGE_DIR | database $DB_PATH | auth db $AUTH_DB_PATH | models $MODELS_DIR"
+  say "Data locations: storage $STORAGE_DIR | database $DB_PATH | models $MODELS_DIR"
 }
 
 # ------------------------------------------------------------------------------------- job / health
@@ -394,7 +388,7 @@ prune_backups() {   # keep the newest BACKUP_KEEP complete backups; only folders
 
 backup_data() {
   # Everything that is not in git: the storage folder (rsync; files unchanged since the previous backup are
-  # hard links to it, so they take no extra space), every SQLite database (litter_monitor.db, auth.db, the
+  # hard links to it, so they take no extra space), every SQLite database (litter_monitor.db, the
   # export ledger, ...: SQLite backup API = consistent copy while the API writes, then integrity_check),
   # the runtime config files and the env files. Reads application data only - never changes or deletes it.
   local stamp dest prev need=0 free rc=0 files=0 env_names="" f db rel db_lines="" cfg_names=""
@@ -408,10 +402,9 @@ backup_data() {
 
   # SQLite databases: the configured ones + any *.db inside storage
   [[ -f "$DB_PATH" ]] && dbs+=("$DB_PATH")
-  [[ -f "$AUTH_DB_PATH" && "$AUTH_DB_PATH" != "$DB_PATH" ]] && dbs+=("$AUTH_DB_PATH")
   if [[ -d "$STORAGE_DIR" ]]; then
     while IFS= read -r -d '' db; do
-      [[ "$db" == "$DB_PATH" || "$db" == "$AUTH_DB_PATH" ]] || dbs+=("$db")
+      [[ "$db" == "$DB_PATH" ]] || dbs+=("$db")
     done < <(find "$STORAGE_DIR" -type f -name '*.db' -print0)
   fi
 

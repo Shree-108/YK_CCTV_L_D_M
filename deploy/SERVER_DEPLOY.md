@@ -21,18 +21,19 @@ They create these pm2 apps:
 
 The ports differ from the uniform app (8010 / 3010), so both apps can run on the same server.
 
-Visitors open the app in an ordinary browser through **one Nginx reverse proxy** (`deploy/nginx/yk-cctv.conf`):
+The apps are reached through **one Nginx reverse proxy** (`deploy/nginx/yk-cctv.conf`):
 
-| Public URL | Application |
+| URL | Application |
 |---|---|
 | `http://<server-ip>/` | UDM frontend (`127.0.0.1:3010`) |
 | `http://<server-ip>/api/` | UDM backend (`127.0.0.1:8010`) |
 | `http://<server-ip>/ldm` | LDM frontend (`127.0.0.1:3000`) |
 | `http://<server-ip>/ldm-api/` | LDM backend (`127.0.0.1:8000`) |
 
-The four app ports stay private (bound to `127.0.0.1`, closed in the security group). The LDM API is protected by its
-own login (`LM_AUTH_MODE=on`, the default): without a session every protected route answers 401, a role that is too
-low gets 403.
+The four app ports stay private (bound to `127.0.0.1`, closed in the security group). **The LDM has no login, accounts
+or tokens**, so access is limited by the network, not by the app: Nginx answers `/ldm` and `/ldm-api` only for
+loopback (an SSH tunnel) and private / VPN address ranges (the `geo $ldm_allowed` block); every other address gets
+403. Never widen that list to the internet: CCTV results, camera settings and every operation would be public.
 
 ## 1. Launch the instance
 
@@ -40,8 +41,8 @@ low gets 403.
 - **Size:** at least 2 vCPU and **8 GB RAM** (e.g. `t3.large`). YOLO, the SegFormer ROI model and `next build`
   together need more than 4 GB. Disk: **40 GB+** gp3.
 - **Region:** ap-south-1, the same region as the `yk-litter-detection-data` bucket.
-- **Security group:** HTTP (80) from anywhere (443 too once HTTPS is added); SSH (22) from your office IP only.
-  Never open 3000, 3010, 8000 or 8010.
+- **Security group:** HTTP (80) as the UDM needs it (443 too once HTTPS is added); SSH (22) from your office IP
+  only. Never open 3000, 3010, 8000 or 8010. Nginx itself keeps the LDM paths private (see above).
 
 ## 2. Get the code onto the server
 
@@ -69,7 +70,6 @@ chmod 600 .env
 Minimum for a server:
 
 ```ini
-LM_AUTH_MODE=on                            # login required (the default; deploy refuses "off")
 LM_START_CAMERAS=false                     # a cloud server cannot reach the store NVR
 # S3 upload of results (optional)
 LDM_S3_UPLOAD=on
@@ -107,7 +107,7 @@ To change a setting, put it in front of the command, e.g. `APP_PORT=8001 WEB_POR
 Other options include `INSTALL_PM2=0`, `PM2_STARTUP=0` and `TORCH_VARIANT=cuda` (GPU instance). The top of each
 script lists every option.
 
-## 5. Nginx and the admin login (once)
+## 5. Nginx (once)
 
 ```bash
 sudo apt-get install -y nginx
@@ -115,23 +115,27 @@ sudo cp deploy/nginx/yk-cctv.conf /etc/nginx/sites-available/yk-cctv
 sudo ln -sf /etc/nginx/sites-available/yk-cctv /etc/nginx/sites-enabled/yk-cctv
 sudo rm -f /etc/nginx/sites-enabled/default
 sudo nginx -t && sudo systemctl reload nginx
-
-.venv/bin/python -m backend.auth add-user admin --role admin    # asks for the password (min. 12 characters)
 ```
 
 If the UDM app already has an Nginx site for port 80, merge the two LDM `location` blocks (and the
-`limit_req_zone` line) into it instead of adding a second server.
+`geo $ldm_allowed` block) into it instead of adding a second server. To let an office or VPN range in, add it to
+that `geo` block (`203.0.113.0/24 1;`) and reload Nginx.
 
-Check from any PC:
+Check:
 
 ```bash
-curl -s http://<server-ip>/ldm-api/api/health                 # {"status": ...}  (public health check)
-curl -s -o /dev/null -w '%{http_code}\n' http://<server-ip>/ldm-api/api/summary   # 401 (not signed in)
+curl -s http://127.0.0.1/ldm-api/api/health                                  # on the server: {"status": ...}
+curl -s -o /dev/null -w '%{http_code}\n' http://<server-ip>/ldm-api/api/health   # from the internet: 403
 ```
 
-Then open **http://<server-ip>/ldm** and sign in as `admin`. More accounts:
-`.venv/bin/python -m backend.auth add-user <name> --role viewer|operator|admin`; `... list`, `disable <name>`,
-`set-password <name>` (ends that user's sessions).
+Open the dashboard through an SSH tunnel from your PC (no sign-in):
+
+```bash
+ssh -i <key.pem> -L 8080:127.0.0.1:80 ubuntu@<server-ip>      # keep this open
+```
+
+then browse to **http://localhost:8080/ldm**. From an allowed private / VPN address, `http://<server-address>/ldm`
+works directly.
 
 ## 6. Every release
 

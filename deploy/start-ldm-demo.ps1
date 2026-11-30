@@ -4,10 +4,9 @@
 
 .DESCRIPTION
   Uses only settings the application already supports (backend/core/config.py):
-    LM_STORAGE_DIR, LM_DB_PATH, LM_AUTH_DB_PATH, LM_DATASET_DIR, LM_MODELS_DIR   -> all under -DemoRoot
+    LM_STORAGE_DIR, LM_DB_PATH, LM_DATASET_DIR, LM_MODELS_DIR   -> all under -DemoRoot
     PYTHON_DOTENV_DISABLED=1   the demo backend does NOT read .env, so SMTP / webhook / Telegram / CCTV credentials
-                               and the production admin token are never loaded (python-dotenv >= 1.1 required, checked)
-    ADMIN_API_TOKEN            a separate random demo token, stored in <DemoRoot>\demo_admin_token.txt
+                               are never loaded (python-dotenv >= 1.1 required, checked)
     LM_START_CAMERAS=false     no CCTV cameras
   Ports 8100 (API) / 3110 (UI) by default, so it can run next to the normal instance (8000 / 3010).
   PID files and logs: deploy\run\demo\ and deploy\logs\demo\ (never the normal instance's files).
@@ -119,21 +118,14 @@ if ($LASTEXITCODE -ne 0) { Fail "could not fingerprint production data" }
 
 # ------------------------------------------------------------------ 4. backend
 Step "4/6 Demo API on port $BackendPort"
-$tokFile = Join-Path $DemoRoot 'demo_admin_token.txt'
-if (-not (Test-Path $tokFile)) {
-  $bytes = New-Object byte[] 24; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-  ('demo-' + [Convert]::ToBase64String($bytes).Replace('+', 'A').Replace('/', 'B').TrimEnd('=')) | Set-Content -Encoding ascii -NoNewline $tokFile
-}
 # settings already supported by backend/core/config.py - process environment of THIS script only
 $env:PYTHON_DOTENV_DISABLED = '1'
 $env:LM_STORAGE_DIR = $Storage
 $env:LM_DB_PATH = $Db
-$env:LM_AUTH_DB_PATH = Join-Path $Storage 'auth_demo.db'
 $env:LM_DATASET_DIR = $Dataset
 $env:LM_MODELS_DIR = $Models
 $env:LM_ROI_SEGMENTER_DIR = Join-Path $Root 'models\roi_segmenter\upernet-convnext-tiny'   # read-only use
 $env:LM_START_CAMERAS = 'false'
-$env:ADMIN_API_TOKEN = (Get-Content $tokFile -Raw).Trim()
 $env:CORS_ORIGINS = "http://localhost:$FrontendPort,http://127.0.0.1:$FrontendPort"
 $env:PYTHONUNBUFFERED = '1'
 # a value set in the parent shell would still reach the API: remove every notification / camera credential
@@ -202,7 +194,6 @@ Step "6/6 Ready - DEMO instance"
 Write-Host ""
 Write-Host "  Open:          http://localhost:$FrontendPort/ldm" -ForegroundColor Green
 Write-Host "  Demo data:     $DemoRoot   (database, uploads, alerts, snapshots, job outputs)"
-Write-Host "  Admin token:   $tokFile   (demo-only; paste in Settings when an admin action is needed)"
 Write-Host "  Not isolated:  saving a CCTV camera password on the Live CCTV page writes the project .env - do not use it in the demo."
 Write-Host "  Stop + check:  powershell -ExecutionPolicy Bypass -File deploy\stop-ldm-demo.ps1"
 Write-Host ""

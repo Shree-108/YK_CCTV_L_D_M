@@ -8,7 +8,7 @@ import { Check, Eraser, Pencil, Plus, ScanSearch, X } from 'lucide-react'
 import { AutoRoiApi } from '../../api/autoRoi'
 import { invalidate, useQuery } from '../../hooks/useQuery'
 import { insertVertex, moveVertex, polygonValid, removeVertex, roiStatus, svgPoints, type Point } from '../../lib/autoRoi'
-import { lockedFor, useApp } from '../../stores/app'
+import { useApp } from '../../stores/app'
 import { Badge, Button, Select } from '../../components/ui/primitives'
 import { ConfirmDialog } from '../../components/ui/overlay'
 
@@ -16,7 +16,7 @@ const BLUE = 'rgb(135 206 250)'
 const BLUE_FILL = 'rgb(135 206 250 / 0.25)'
 
 export function AutoRoiPanel({ camId }: { camId: string }) {
-  const { isAdmin, role, loginOn, toast } = useApp()
+  const { toast } = useApp()
   const key = `cameras:autoroi:${camId}`
   const q = useQuery(key, () => AutoRoiApi.get(camId))
   const [frames, setFrames] = useState(40)
@@ -27,7 +27,6 @@ export function AutoRoiPanel({ camId }: { camId: string }) {
   const [imgOk, setImgOk] = useState(true)
   const box = useRef<HTMLDivElement>(null)
   const drag = useRef<number | null>(null)
-  const lock = lockedFor('admin', role, loginOn)
 
   const roi = q.data?.roi ?? null
   const own = q.data?.resolved_from === 'camera'
@@ -122,19 +121,19 @@ export function AutoRoiPanel({ camId }: { camId: string }) {
         </div>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant="ghost" icon={Pencil} disabled={!isAdmin || !own || !!busy} title={lock}
+          <Button size="sm" variant="ghost" icon={Pencil} disabled={!own || !!busy}
             onClick={() => roi && setDraft(roi.polygon.map((p) => [...p] as Point))}>Edit</Button>
           <label className="flex items-center gap-1.5 text-[12px] text-fg-3">Frames
             <Select value={frames} onChange={(e) => setFrames(Number(e.target.value))} className="w-16" aria-label="Frames voted per pixel">
               {[10, 20, 40, 60].map((n) => <option key={n} value={n}>{n}</option>)}
             </Select>
           </label>
-          <Button size="sm" icon={ScanSearch} disabled={!isAdmin || !!busy}
-            title={lock ?? 'Frames spread over the camera video (or live stream) → road / sidewalk / path / earth segmentation, people and vehicles ignored → majority vote → polygons. About 1–2 min on CPU.'}
+          <Button size="sm" icon={ScanSearch} disabled={!!busy}
+            title='Frames spread over the camera video (or live stream) → road / sidewalk / path / earth segmentation, people and vehicles ignored → majority vote → polygons. About 1–2 min on CPU.'
             loading={busy === 'Re-run'} onClick={() => (own && roi?.source !== 'auto' ? setConfirmRerun(true) : rerun())}>{own ? 'Re-run' : 'Compute region'}</Button>
-          <Button size="sm" variant="primary" icon={Check} disabled={!isAdmin || !own || !pending || !!busy} title={lock}
+          <Button size="sm" variant="primary" icon={Check} disabled={!own || !pending || !!busy}
             loading={busy === 'Approve'} onClick={() => run('Approve', () => AutoRoiApi.approve(camId), 'Region approved')}>Approve</Button>
-          <Button size="sm" variant="ghost" icon={Eraser} className="ml-auto text-crit" disabled={!isAdmin || !own || !!busy} title={lock}
+          <Button size="sm" variant="ghost" icon={Eraser} className="ml-auto text-crit" disabled={!own || !!busy}
             onClick={() => setConfirmClear(true)}>Clear</Button>
         </div>
       )}

@@ -5,7 +5,7 @@
 // Default: one row per screenshot; the toggle switches to one row per detected object. All rows are paged.
 import { useState } from 'react'
 import { Download, FileText } from 'lucide-react'
-import { downloadAuthed, url } from '../../api/client'
+import { downloadFile, url } from '../../api/client'
 import { Api, videoDashboardReportPath } from '../../api/endpoints'
 import type { DashboardRow, DashboardStatus } from '../../api/sampledTypes'
 import { useQuery } from '../../hooks/useQuery'
@@ -27,7 +27,7 @@ export function DashboardTable({ jobId, detailedCsv }: { jobId: string; detailed
   const q = useQuery(`sampled:dashboard:${jobId}:${perObject ? 'obj' : 'shot'}`, () => Api.videoDashboardReport(jobId, perObject))
   const download = async (key: string, path: string, name: string) => {
     setBusy(key)
-    try { await downloadAuthed(path, name) } catch (e) { toast({ tone: 'crit', title: 'Download failed', body: (e as Error).message }) } finally { setBusy(null) }
+    try { await downloadFile(path, name) } catch (e) { toast({ tone: 'crit', title: 'Download failed', body: (e as Error).message }) } finally { setBusy(null) }
   }
   const suffix = perObject ? '_objects' : ''
   const s = q.data?.summary

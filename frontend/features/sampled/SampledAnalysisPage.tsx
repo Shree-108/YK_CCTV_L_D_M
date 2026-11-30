@@ -10,12 +10,12 @@ import { useEffect, useState } from 'react'
 import {
   AlertTriangle, BarChart3, Camera, Download, FileVideo, Info, Layers, Play, RotateCcw, ScanSearch, X,
 } from 'lucide-react'
-import { ApiError, downloadAuthed, url } from '../../api/client'
+import { ApiError, downloadFile, url } from '../../api/client'
 import { Api } from '../../api/endpoints'
 import type { SampledJob, SampledMedia } from '../../api/sampledTypes'
 import { invalidate, useQuery } from '../../hooks/useQuery'
 import { dateTime, duration, num } from '../../lib/format'
-import { lockedFor, useApp } from '../../stores/app'
+import { useApp } from '../../stores/app'
 import { Badge, Button, Field, Input, Panel, Toggle } from '../../components/ui/primitives'
 import { MetricCard } from '../../components/ui/kpi'
 import { EmptyState, ErrorState, LoadingState } from '../../components/ui/states'
@@ -83,12 +83,9 @@ export default function SampledAnalysisPage() {
 
 // ---------------------------------------------------------------- 1. upload
 function UploadStep({ onUploaded }: { onUploaded: (m: SampledMedia, f: File) => void }) {
-  const { toast, canOperate, role, loginOn } = useApp()
-  const lock = lockedFor('operator', role, loginOn)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<Error | null>(null)
   const upload = async (f: File) => {
-    if (!canOperate) { toast({ tone: 'warn', title: 'Not allowed', body: lock }); return }
     setBusy(f.name); setError(null)
     try {
       const form = new FormData()
@@ -134,8 +131,7 @@ function toLocalInput(iso: string | null | undefined) {
 }
 
 function Configure({ mediaId, local, onStarted, onBack }: { mediaId: string; local: { file: File; src: string } | null; onStarted: (id: string) => void; onBack: () => void }) {
-  const { toast, canOperate, role, loginOn } = useApp()
-  const lock = lockedFor('operator', role, loginOn)
+  const { toast } = useApp()
   const m = useQuery(`sampled:media:${mediaId}`, () => Api.sampledMedia(mediaId))
   const health = useQuery('health', Api.health)
   const [f, setF] = useState({ store_id: '', camera_id: '', recording_start: '', create_alerts: true, seed: '' })
@@ -207,7 +203,7 @@ function Configure({ mediaId, local, onStarted, onBack }: { mediaId: string; loc
           </details>
           {health.data && !health.data.model && <p className="text-[12px] text-crit">No detection model is loaded on the server; the analysis cannot run.</p>}
           {error && <p className="rounded-md bg-crit-bg px-3 py-2 text-[12.5px] text-crit">{error}</p>}
-          <Button variant="primary" icon={Play} loading={busy} disabled={!canOperate} title={lock} onClick={start} className="h-9">Start analysis</Button>
+          <Button variant="primary" icon={Play} loading={busy} onClick={start} className="h-9">Start analysis</Button>
         </div>
       </Panel>
     </div>
@@ -216,8 +212,7 @@ function Configure({ mediaId, local, onStarted, onBack }: { mediaId: string; loc
 
 // ---------------------------------------------------------------- 4-5. processing, results
 function JobView({ job, onNew }: { job: SampledJob; onNew: () => void }) {
-  const { toast, canOperate, role, loginOn } = useApp()
-  const lock = lockedFor('operator', role, loginOn)
+  const { toast } = useApp()
   const [cancelling, setCancelling] = useState(false)
   const s = STATE[job.state]
   const c = job.counts ?? {}
@@ -232,7 +227,7 @@ function JobView({ job, onNew }: { job: SampledJob; onNew: () => void }) {
         subtitle={[job.store_id && `Store ${job.store_id}`, job.camera_id && `Camera ${job.camera_id}`, job.media && duration(job.media.duration_sec)].filter(Boolean).join(' · ') || 'Store and camera not given'}
         actions={<>
           <Badge tone={s.tone} dot>{s.label}</Badge>
-          {isActive(job.state) && <Button size="sm" variant="ghost" icon={X} loading={cancelling} disabled={!canOperate} title={lock} onClick={cancel}>Cancel</Button>}
+          {isActive(job.state) && <Button size="sm" variant="ghost" icon={X} loading={cancelling} onClick={cancel}>Cancel</Button>}
           <Button size="sm" icon={RotateCcw} onClick={onNew}>New analysis</Button>
         </>}>
         <div className="grid gap-5 lg:grid-cols-[260px_minmax(0,1fr)]">
@@ -272,7 +267,7 @@ function JobView({ job, onNew }: { job: SampledJob; onNew: () => void }) {
           <DashboardTable jobId={job.id} detailedCsv={job.reports?.detection_csv} />
           <Panel title="Detection summary" icon={Layers}
             actions={<>
-              {job.csv_url && <Button size="sm" variant="ghost" icon={Download} onClick={() => downloadAuthed(job.csv_url!, `litter_report_${job.id}.csv`).catch((e) => toast({ tone: 'crit', title: 'Download failed', body: (e as Error).message }))}>Litter report CSV</Button>}
+              {job.csv_url && <Button size="sm" variant="ghost" icon={Download} onClick={() => downloadFile(job.csv_url!, `litter_report_${job.id}.csv`).catch((e) => toast({ tone: 'crit', title: 'Download failed', body: (e as Error).message }))}>Litter report CSV</Button>}
               <Link href="/results" className="inline-flex items-center gap-1 text-[12px] font-medium text-fg-2 hover:text-fg"><BarChart3 className="size-3.5" aria-hidden />Results Dashboard</Link>
             </>}>
             {Object.keys(c.by_class ?? {}).length === 0 ? <EmptyState compact title="No litter detected by the model" body="Nothing reached the confirmed threshold in the analysed screenshots. This is not a guarantee that the area is litter-free." /> : (

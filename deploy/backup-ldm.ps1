@@ -45,7 +45,7 @@ foreach ($d in $dirs) {
 }
 if ($IncludeEnv -and (Test-Path (Join-Path $Root '.env'))) {
   Copy-Item (Join-Path $Root '.env') (Join-Path $out '.env')
-  Write-Host "  [WARN] .env copied: it contains the admin token - keep this backup protected" -ForegroundColor Yellow
+  Write-Host "  [WARN] .env copied: it contains secrets (CCTV, S3, notification credentials) - keep this backup protected" -ForegroundColor Yellow
 }
 $sums = Get-ChildItem -Recurse -File $out | ForEach-Object {
   "{0}  {1}" -f (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower(), $_.FullName.Substring($out.Length + 1)

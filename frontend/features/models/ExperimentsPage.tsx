@@ -18,14 +18,13 @@ import { EmptyState, ErrorState, LoadingState } from '../../components/ui/states
 export default function ExperimentsPage() {
   const params = useSearchParams()
   const router = useRouter()
-  const { isAdmin } = useApp()
   const [register, setRegister] = useState<string | null>(null)
   const id = params.get('id')
   return (
     <div className="flex flex-col gap-3">
       <PageHeader title="Experiments" description="Training runs discovered on disk (Ultralytics results.csv + args.yaml). Click a run for its configuration, curves and artifacts." />
-      <Panel noPad><ExperimentsTable onOpen={(e) => router.replace(`/experiments?id=${encodeURIComponent(e.id)}`)} onRegister={isAdmin ? setRegister : undefined} selected={id} /></Panel>
-      <ExperimentDrawer id={id} onClose={() => router.replace('/experiments')} onRegister={isAdmin ? setRegister : undefined} />
+      <Panel noPad><ExperimentsTable onOpen={(e) => router.replace(`/experiments?id=${encodeURIComponent(e.id)}`)} onRegister={setRegister} selected={id} /></Panel>
+      <ExperimentDrawer id={id} onClose={() => router.replace('/experiments')} onRegister={setRegister} />
       <RegisterDialog experimentId={register} onClose={() => setRegister(null)} />
     </div>
   )

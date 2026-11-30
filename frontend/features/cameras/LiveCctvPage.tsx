@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useEffect, useMemo, useState } from 'react'
-import { Cctv, CheckCircle2, Plug, PlugZap, Save, ShieldCheck, Square, XCircle } from 'lucide-react'
+import { Cctv, CheckCircle2, Plug, PlugZap, Save, Square, XCircle } from 'lucide-react'
 import { url } from '../../api/client'
 import { Api } from '../../api/endpoints'
 import type { Camera, CctvTestResult, RtspConfig } from '../../api/types'
@@ -50,7 +50,7 @@ function formFrom(c: Camera): Form {
 }
 
 export default function LiveCctvPage() {
-  const { isAdmin, loginOn, toast } = useApp()
+  const { toast } = useApp()
   const cams = useQuery('cameras:list', Api.cameras, { poll: 2000 })
   const defaults = useQuery('cctv:defaults', Api.cctvDefaults)
   const cctvCams = useMemo(() => (cams.data?.cameras ?? []).filter((c) => c.source.startsWith('cctv:')), [cams.data])
@@ -111,16 +111,10 @@ export default function LiveCctvPage() {
     <div className="flex flex-col gap-3">
       <PageHeader title="Live CCTV"
         description="Authenticated RTSP from an authorized NVR/camera on the local network or VPN. Live frames go through the same YOLO model, filters, tracking and alert rules as Image and Video Analysis." />
-      {!isAdmin && (
-        <div className="flex items-center gap-2 rounded-md border border-warn/40 bg-warn-bg px-3 py-2 text-[12px] text-warn">
-          <ShieldCheck className="size-4" aria-hidden /> Configuring and starting a CCTV stream needs {loginOn ? 'an administrator account.' : 'the admin token.'}
-          {!loginOn && <Link href="/settings?tab=security" className="underline">Sign in as admin</Link>}
-        </div>
-      )}
       <div className="grid grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1fr)_360px]">
         <div className="flex min-w-0 flex-col gap-3">
           <Panel title={cam ? cam.name : 'Live CCTV'} icon={Cctv}
-            subtitle={testCam ? 'Test source — recorded video, not the NVR' : cam?.rtsp_url ?? (configured ? 'Configured (connection details are visible to administrators)' : 'CCTV configuration required')}
+            subtitle={testCam ? 'Test source — recorded video, not the NVR' : cam?.rtsp_url ?? (configured ? 'Configured' : 'CCTV configuration required')}
             actions={<Badge tone={st.tone} dot className={cx(st.pulse && 'animate-pulse')}>{st.label}</Badge>}>
             {live ? (
               // eslint-disable-next-line @next/next/no-img-element
@@ -149,8 +143,8 @@ export default function LiveCctvPage() {
             {cam && !testCam && (
               <div className="mt-3 flex flex-wrap justify-end gap-2">
                 {cam.enabled
-                  ? <Button variant="danger" icon={Square} disabled={!isAdmin} loading={busy === 'Stop'} onClick={stop}>Disconnect</Button>
-                  : <Button variant="primary" icon={PlugZap} disabled={!isAdmin || !configured} loading={busy === 'Connect'} onClick={connect}>Connect Live CCTV</Button>}
+                  ? <Button variant="danger" icon={Square} loading={busy === 'Stop'} onClick={stop}>Disconnect</Button>
+                  : <Button variant="primary" icon={PlugZap} disabled={!configured} loading={busy === 'Connect'} onClick={connect}>Connect Live CCTV</Button>}
               </div>
             )}
           </Panel>
@@ -212,9 +206,9 @@ export default function LiveCctvPage() {
               </div>
             </details>
             <div className="flex flex-wrap gap-2">
-              <Button icon={Plug} disabled={!isAdmin || !form.host} loading={busy === 'Test connection'} onClick={testConn}>Test Connection</Button>
-              <Button icon={Save} disabled={!isAdmin || !form.host} loading={busy === 'Save'} onClick={save}>Save</Button>
-              {!cam?.enabled && <Button variant="primary" icon={PlugZap} disabled={!isAdmin || !form.host} loading={busy === 'Connect'} onClick={connect}>Connect Live CCTV</Button>}
+              <Button icon={Plug} disabled={!form.host} loading={busy === 'Test connection'} onClick={testConn}>Test Connection</Button>
+              <Button icon={Save} disabled={!form.host} loading={busy === 'Save'} onClick={save}>Save</Button>
+              {!cam?.enabled && <Button variant="primary" icon={PlugZap} disabled={!form.host} loading={busy === 'Connect'} onClick={connect}>Connect Live CCTV</Button>}
             </div>
             {test && <TestResult r={test} />}
             </>}

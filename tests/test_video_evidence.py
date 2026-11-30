@@ -21,7 +21,7 @@ from backend.services import video_evidence as ve
 
 from .conftest import V3_VERSION, needs_v3
 
-AUTH = {"Authorization": "Bearer test-admin-token"}
+AUTH: dict[str, str] = {}          # the API has no authentication: no credentials are sent
 SIX = ["store_id", "camera_id", "timestamp", "litter_class", "confidence_score", "detection_status"]
 
 
