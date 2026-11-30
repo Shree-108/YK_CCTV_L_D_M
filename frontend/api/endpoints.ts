@@ -12,7 +12,9 @@ import type {
 import type { ResultChecksQuery, ResultChecksResponse } from './resultsTypes'
 
 /** GET /api/detect/video/{job_id}/report - format table (JSON) | csv (importer columns) | csv_full (+ store, source). */
-export function videoDashboardReportPath(id: string, format: 'table' | 'csv' | 'csv_full', perObject = false): string {
+/** ``document`` = the 11-column store/day document download (backend/services/report_document.py; per_object is
+ *  not used by it). */
+export function videoDashboardReportPath(id: string, format: 'table' | 'csv' | 'csv_full' | 'document', perObject = false): string {
   return `/api/detect/video/${encodeURIComponent(id)}/report${qs({ format, per_object: perObject ? 'true' : undefined })}`
 }
 

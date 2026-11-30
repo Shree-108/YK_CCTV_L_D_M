@@ -10,8 +10,8 @@ import { url } from '../../api/client'
 import { Api } from '../../api/endpoints'
 import type { ResultCheckRow, ResultChecksQuery } from '../../api/resultsTypes'
 import { useQuery } from '../../hooks/useQuery'
-import { className as cls, dayEndIso, dayStartIso, num } from '../../lib/format'
-import { bundleBadge, cameraText, checkStatusInfo, recordingTimeText, resultsQuery } from '../../lib/results'
+import { className as cls, num } from '../../lib/format'
+import { bundleBadge, cameraText, checkStatusInfo, recordingTimeText } from '../../lib/results'
 import { Badge, Field, Input, PageHeader, Panel, Select } from '../../components/ui/primitives'
 import { DataTable } from '../../components/ui/table'
 import { KpiCard } from '../../components/ui/kpi'
@@ -33,16 +33,13 @@ export default function ChecksPage() {
   const res = useQuery(`results:checks:${JSON.stringify(q)}`, () => Api.resultChecks(q), { poll: 15000 })
   const s = res.data?.summary
   const opts = res.data?.options
-  const importerQs = resultsQuery({ store: f.store, camera: f.camera, status: f.status, litter_class: f.litter_class,
-    min_confidence: f.min_confidence, date_from: f.date_from, date_to: f.date_to })
-  const legacyQs = resultsQuery({ camera_id: f.camera, start: f.date_from ? dayStartIso(f.date_from) : '', end: f.date_to ? dayEndIso(f.date_to) : '' })
   const pick = (status: string) => setF({ ...f, status: f.status === status ? '' : status })
 
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title="Results"
         description="One row per check of one camera (one screenshot of a four-screenshot analysis), with exactly the columns of the importer CSV. Clean and view-blocked checks are listed too. Times are recording times in India time (+05:30)."
-        actions={<ExportCsvButton table="detections" query={legacyQs} importerQuery={importerQs} />} />
+        actions={<ExportCsvButton document />} />
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         <KpiCard label="Total checks" icon={ListChecks} tone="info" value={s ? num(s.total) : null} loading={!s} sub={s ? `${num(s.import_ready)} import-ready` : undefined} onClick={() => setF({ ...f, status: '' })} />
         <KpiCard label="litter_detected" icon={AlertTriangle} tone="crit" value={s ? num(s.litter_detected) : null} loading={!s} sub="confirmed litter in the frame" onClick={() => pick('litter_detected')} />

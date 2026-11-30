@@ -1019,11 +1019,12 @@ _SV_JOB_RE = re.compile(r"^[A-Za-z0-9_\-]{1,60}$")
 
 @router.get("/detect/video/{job_id}/report")
 def video_dashboard_report(job_id: str, request: Request,
-                           format: Literal["table", "csv", "csv_full"] = "table", per_object: bool = False,
-                           state: AppState = Depends(get_state)) -> Any:
+                           format: Literal["table", "csv", "csv_full", "document"] = "table",
+                           per_object: bool = False, state: AppState = Depends(get_state)) -> Any:
     """Dashboard import rows of a finished four-screenshot Video Analysis (backend/services/dashboard_rows.py).
     ``table`` (JSON) and the two CSVs - ``csv`` = importer columns, ``csv_full`` = + store_name,source_file -
-    come from the same build_dashboard_rows()."""
+    come from the same build_dashboard_rows(). ``document`` = the user-facing download in the 11-column store/day
+    document schema (backend/services/report_document.py); missing dependencies are listed in X-Report-Missing."""
     from backend.services import dashboard_rows as dbr
     if not _SV_JOB_RE.match(job_id):
         raise HTTPException(404, "Analysis not found")
@@ -1032,6 +1033,20 @@ def video_dashboard_report(job_id: str, request: Request,
         raise HTTPException(404, "Analysis not found")
     if jobs[0].get("state") != "done":
         raise HTTPException(409, "The analysis has not completed yet")
+    if format == "document":
+        from backend.services import garbage_export as ge
+        from backend.services import report_document as rd
+        classes = set(getattr(state.engine, "class_names", []) or []) or None
+        doc_rows, missing = rd.build(state.db._query, ge.settings_from_config(state.cfg), state.cfg.storage_dir,
+                                     jobs[0], classes)
+        problems = rd.validate(doc_rows)
+        if problems:
+            rd.log.warning("report document for %s not exported: %s", job_id, problems)
+            raise HTTPException(422, "The report failed validation: " + "; ".join(problems[:5]))
+        if missing:
+            rd.log.info("report document for %s: missing %s", job_id, missing)
+        headers = rd.response_headers(rd.download_name(doc_rows), missing, sum(r["totalEntries"] for r in doc_rows))
+        return Response(rd.to_csv(doc_rows).encode("utf-8"), media_type="text/csv; charset=utf-8", headers=headers)
     rows = dbr.build_dashboard_rows(jobs[0], query=state.db._query, view_quality=state.settings().view_quality,
                                     per_object=per_object)
     if format == "table":

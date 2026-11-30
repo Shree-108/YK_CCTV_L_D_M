@@ -63,11 +63,20 @@ export const url = (path: string) => `${API_BASE}${path}`
 export function downloadErrorMessage(status: number): string {
   if (status === 0) return `Backend not reachable at ${API_BASE}. Is the API server running?`
   if (status === 404) return 'Nothing to download: the file was not found.'
+  if (status === 422) return 'The report was not exported: required data is missing (for example no recording time). Enter Recording start and analyse again.'
   return `The download failed (error ${status}). Please try again.`
 }
 
-/** Download a file through fetch (a plain link would show the server's raw error JSON on failure). */
-export async function downloadFile(path: string, filename: string): Promise<void> {
+/** The file name in a Content-Disposition header (``attachment; filename="2026_11_06.csv"``), or null. */
+export function contentDispositionName(value: string | null): string | null {
+  const m = value?.match(/filename="?([^";]+)"?/i)
+  return m ? m[1].trim() : null
+}
+
+/** Download a file through fetch (a plain link would show the server's raw error JSON on failure). Returns the
+ *  response headers (the CSV reports list what they could not fill in X-Report-Missing). ``serverName``: save under
+ *  the name the server sends (Content-Disposition), ``filename`` only when it sends none. */
+export async function downloadFile(path: string, filename: string, serverName = false): Promise<Headers> {
   let res: Response
   try {
     res = await fetch(`${API_BASE}${path}`)
@@ -80,9 +89,16 @@ export async function downloadFile(path: string, filename: string): Promise<void
   const blob = await res.blob()
   const a = document.createElement('a')
   a.href = URL.createObjectURL(blob)
-  a.download = filename
+  a.download = (serverName && contentDispositionName(res.headers.get('Content-Disposition'))) || filename
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+  return res.headers
+}
+
+/** The CSV reports' notes on missing information (X-Report-Missing), split into lines; empty when complete. */
+export function reportMissing(headers: Headers): string[] {
+  const v = headers.get('X-Report-Missing')
+  return v ? v.split(' | ').filter(Boolean) : []
 }
 
 export function qs(params: Record<string, string | number | boolean | null | undefined>): string {

@@ -250,7 +250,7 @@ export function AutoJobView({ job, onNew }: { job: SampledJob; onNew: () => void
         </Panel>
       )}
 
-      {ready && job.state === 'done' && <DashboardTable jobId={job.id} detailedCsv={job.reports?.detection_csv} />}
+      {ready && job.state === 'done' && <DashboardTable jobId={job.id} />}
     </>
   )
 }

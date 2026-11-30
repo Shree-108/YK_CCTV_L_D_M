@@ -67,6 +67,23 @@ def checks_csv(store: Optional[str] = Query(None, max_length=64), camera: Option
                              "Access-Control-Expose-Headers": "X-Rows-Written, X-Rows-Excluded"})
 
 
+@router.get("/document.csv")
+def document_csv(state: AppState = Depends(get_state)) -> Response:
+    """Results "Export CSV": the cumulative screenshot history in the 11-column store/day document schema, built from
+    the database by the same serializer as the Video Analysis "Download CSV" (backend/services/report_document.py).
+    One set of entries per video (its latest analysis); what could not be exported is listed in X-Report-Missing."""
+    from backend.services import report_document as rd
+    rows, missing, stats = rd.build_cumulative(state.db._query, ge.settings_from_config(state.cfg),
+                                               state.cfg.storage_dir, _classes(state))
+    problems = rd.validate(rows, allow_empty=True)
+    if problems:
+        rd.log.warning("cumulative report document not exported: %s", problems)
+        raise HTTPException(422, "The report failed validation: " + "; ".join(problems[:5]))
+    rd.log.info("cumulative report document: %s; missing %s", stats, missing)
+    return Response(rd.to_csv(rows).encode("utf-8"), media_type="text/csv; charset=utf-8",
+                    headers=rd.response_headers(rd.cumulative_download_name(),missing, stats["entries"]))
+
+
 @router.get("/daily")
 def daily_days(state: AppState = Depends(get_state)) -> dict[str, Any]:
     """Days that have a daily store CSV (storage/daily_csv/YYYY-MM-DD.csv), newest first."""

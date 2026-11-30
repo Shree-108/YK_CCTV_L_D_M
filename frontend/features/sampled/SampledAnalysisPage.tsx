@@ -264,7 +264,7 @@ function JobView({ job, onNew }: { job: SampledJob; onNew: () => void }) {
 
       {job.state === 'done' && (
         <div className="flex flex-col gap-4">
-          <DashboardTable jobId={job.id} detailedCsv={job.reports?.detection_csv} />
+          <DashboardTable jobId={job.id} />
           <Panel title="Detection summary" icon={Layers}
             actions={<>
               {job.csv_url && <Button size="sm" variant="ghost" icon={Download} onClick={() => downloadFile(job.csv_url!, `litter_report_${job.id}.csv`).catch((e) => toast({ tone: 'crit', title: 'Download failed', body: (e as Error).message }))}>Litter report CSV</Button>}
