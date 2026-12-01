@@ -8,7 +8,8 @@ export type SampledDetection = Detection & { severity?: 'HIGH' | 'MEDIUM' | 'LOW
 export type SampledState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'interrupted'
 export type SampledStage = 'received' | 'validating' | 'sampling' | 'analysing' | 'generating_images' | 'generating_csv' | 'completed'
 /** NO_LITTER = the model detected no litter on the screenshot (shown as "No litter detected by the model", never "clean"). */
-export type FrameOutcome = 'LITTER_DETECTED' | 'NO_LITTER' | 'UNREADABLE' | 'FAILED'
+/** NEEDS_REVIEW = the monitored pavement could not be determined reliably or was not visible: never reported clean. */
+export type FrameOutcome = 'LITTER_DETECTED' | 'NO_LITTER' | 'NEEDS_REVIEW' | 'UNREADABLE' | 'FAILED'
 
 export interface SampledMedia {
   id: string
@@ -109,6 +110,8 @@ export interface SampledJob {
   frames: SampledFrame[]
   csv_url: string | null
   mode: 'manual' | 'auto'
+  /** S3 app: "image" = one analysed image (one screenshot), else a four-screenshot video analysis */
+  kind?: 'video' | 'image'
   sampling: 'random_quarters' | 'fixed_pct'
   lifecycle: Lifecycle
   reports: { detection_csv: string; summary_csv: string; summary_json: string } | null

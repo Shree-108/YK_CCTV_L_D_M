@@ -53,7 +53,7 @@ class FakeS3:
             raise ClientError("NoSuchKey")
         return {"Body": io.BytesIO(self.objs[Key]), "ETag": self.etags[Key]}
 
-    def list_objects_v2(self, *, Bucket, Prefix, ContinuationToken=None):
+    def list_objects_v2(self, *, Bucket, Prefix, ContinuationToken=None, MaxKeys=None):
         return {"Contents": [{"Key": k} for k in sorted(self.objs) if k.startswith(Prefix)], "IsTruncated": False}
 
 
@@ -194,7 +194,7 @@ def test_upload_job_skips_taken_pic_number(job):
 
 
 def test_unassigned_cart():
-    assert s3_sync.cart_of("") == "cart_unassigned"
+    assert s3_sync.cart_of("") == "cart_unassigned"      # the name of an unresolved store; upload_job refuses it
     assert s3_sync.cart_of("7") == "cart_7"
 
 

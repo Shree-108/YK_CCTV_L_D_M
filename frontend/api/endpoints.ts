@@ -116,6 +116,15 @@ export const Api = {
     if (defaults.recording_start) form.append('recording_start', defaults.recording_start)
     return api<SampledAutoUpload>('/api/sampled/media', { form })
   },
+  /** Image Analysis: one image + its capture date -> a one-screenshot job (same job view / polling as a video). */
+  imageAnalyze: (file: File, fields: { capture_date: string; camera_id?: string; store_id?: string }) => {
+    const form = new FormData()
+    form.append('file', file)
+    form.append('capture_date', fields.capture_date)
+    if (fields.camera_id) form.append('camera_id', fields.camera_id)
+    if (fields.store_id) form.append('store_id', fields.store_id)
+    return api<SampledAutoUpload>('/api/images', { form })
+  },
   sampledMedia: (id: string) => api<SampledMedia>(`/api/sampled/media/${encodeURIComponent(id)}`),
   sampledCreate: (body: SampledCreateBody) => api<{ job_id: string; reused: boolean; state: string }>('/api/sampled/jobs', { method: 'POST', body }),
   sampledJob: (id: string) => api<SampledJob>(`/api/sampled/jobs/${encodeURIComponent(id)}`),

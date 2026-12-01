@@ -17,6 +17,7 @@ export const OUTCOME: Record<FrameOutcome, { label: string; tone: Tone; hint: st
   LITTER_DETECTED: { label: 'Litter detected', tone: 'crit', hint: 'Litter detected with high confidence on the screenshot.' },
   // never "clean": the model can miss litter
   NO_LITTER: { label: 'No litter detected by the model', tone: 'neutral', hint: 'Analysed: the model detected no litter with high confidence.' },
+  NEEDS_REVIEW: { label: 'Needs review', tone: 'warn', hint: 'Not reported as clean: the monitored pavement could not be determined reliably or was not visible.' },
   UNREADABLE: { label: 'Unreadable', tone: 'neutral', hint: 'Not analysed: the decoded picture was corrupted or blank.' },
   FAILED: { label: 'FAILED', tone: 'crit', hint: 'Processing failed for this screenshot.' },
 }

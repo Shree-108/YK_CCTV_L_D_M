@@ -28,6 +28,8 @@ param(
   [switch]$Rebuild,             # force a fresh production build of the UI
   [switch]$Lan,                 # bind to 0.0.0.0 and use this PC's LAN address (other PCs on the network can open it)
   [switch]$EnableCameras,       # keep LM_START_CAMERAS from .env (default: cameras are not started for the demo)
+  [switch]$Legacy,              # start the retired SQLite backend (backend.main) instead of the database-free S3 one
+  [string]$S3Prefix = $null,    # LDM_S3_PREFIX for the S3 backend (e.g. _service_test/); default: from the environment
   [string]$Python = "",         # explicit python.exe (default: .venv, then the py launcher, then python)
   [int]$BackendTimeoutSec = 240,
   [int]$FrontendTimeoutSec = 600
@@ -130,14 +132,17 @@ Ok ("Model weights found: " + (($models | ForEach-Object Name) -join ', ') + "  
 
 # Monitored region (automatic pavement ROI, backend/services/roi_service.py): the segmentation weights are fetched once
 # into models\roi_segmenter\ so that "run the project" stays the only step. LDM_ROI=off skips the ROI entirely.
+# The S3 app (default) uses SegFormer-B4 (backend/service/roi.py); the legacy app SegFormer-B2.
+$RoiModel = if ($Legacy) { 'segformer-b2-finetuned-ade-512-512' } else { 'segformer-b4-finetuned-ade-512-512' }
 if (([Environment]::GetEnvironmentVariable('LDM_ROI') + '') -ne 'off') {
-  & $Python -m backend.services.roi_service check *> $null
-  if ($LASTEXITCODE -eq 0) { Ok "Monitored-region model present (models\roi_segmenter)" }
+  & $Python -m backend.services.roi_service check $RoiModel *> $null
+  if ($LASTEXITCODE -eq 0) { Ok "Pavement ROI model present (models\roi_segmenter\$RoiModel)" }
   else {
-    Info "Monitored-region model missing: downloading it once (~105 MB, needs internet)..."
-    & $Python -m backend.services.roi_service fetch
-    if ($LASTEXITCODE -eq 0) { Ok "Monitored-region model installed" }
-    else { Warn "Could not download the monitored-region model. Detection runs with roi.on_failure (full frame + a visible warning) until it is installed:  `"$Python`" -m backend.services.roi_service fetch" }
+    Info "Pavement ROI model missing: downloading it once (~105-250 MB, needs internet)..."
+    & $Python -m backend.services.roi_service fetch $RoiModel
+    if ($LASTEXITCODE -eq 0) { Ok "Pavement ROI model installed" }
+    elseif ($Legacy) { Warn "Could not download the monitored-region model. Detection runs with roi.on_failure (full frame + a visible warning) until it is installed:  `"$Python`" -m backend.services.roi_service fetch" }
+    else { Warn "Could not download the pavement ROI model: every screenshot is reported NEEDS REVIEW until it is installed:  `"$Python`" -m backend.services.roi_service fetch $RoiModel" }
   }
 }
 
@@ -191,8 +196,11 @@ if ($listener) {
   if (-not $EnableCameras) { $env:LM_START_CAMERAS = 'false' }
   $env:PYTHONUNBUFFERED = '1'
   Rotate-Log $backendLog; Rotate-Log $backendErr
-  $bp = Start-Hidden $Python @('-m', 'uvicorn', 'backend.main:app', '--host', $BindHost, '--port', "$BackendPort") $backendLog $backendErr
-  Save-Pid 'backend' $bp $BackendPort 'uvicorn backend.main:app'
+  if ($PSBoundParameters.ContainsKey('S3Prefix')) { $env:LDM_S3_PREFIX = $S3Prefix }
+  $appModule = if ($Legacy) { 'backend.main:app' } else { 'backend.service.app:app' }   # S3 backend: no database
+  $bp = Start-Hidden $Python @('-m', 'uvicorn', $appModule, '--host', $BindHost, '--port', "$BackendPort") $backendLog $backendErr
+  Save-Pid 'backend' $bp $BackendPort "uvicorn $appModule"
+  Info "backend: $appModule$(if (-not $Legacy) { " (S3 prefix '$($env:LDM_S3_PREFIX)')" })"
   Info "started backend (PID $($bp.Id)); allowed UI origins: $($env:CORS_ORIGINS)"
   if (-not $EnableCameras) { Info "CCTV cameras will not be started (LM_START_CAMERAS=false for this run)." }
 }

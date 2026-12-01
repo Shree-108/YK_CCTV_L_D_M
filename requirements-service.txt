@@ -1,0 +1,14 @@
+# Database-free S3 litter analysis service (backend/service). Measured: the packages a running service loads.
+# The full app (UI backend, training, reports) still uses requirements.txt.
+ultralytics>=8.4,<9
+torch>=2.2
+transformers>=4.40,<6          # pavement ROI segmenter (backend/service/roi.py), weights in models/roi_segmenter
+opencv-python>=4.9
+numpy>=1.26
+pyyaml>=6.0
+fastapi>=0.115
+uvicorn>=0.30
+python-multipart>=0.0.9
+pydantic>=2.6,<3
+python-dotenv>=1.0
+boto3>=1.35                     # conditional S3 writes (If-Match / If-None-Match)

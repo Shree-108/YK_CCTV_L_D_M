@@ -2,6 +2,7 @@
 No route needs credentials (the application has no login)."""
 from __future__ import annotations
 
+import os
 import re
 import time
 from pathlib import Path
@@ -73,6 +74,19 @@ def document_csv(state: AppState = Depends(get_state)) -> Response:
     the database by the same serializer as the Video Analysis "Download CSV" (backend/services/report_document.py).
     One set of entries per video (its latest analysis); what could not be exported is listed in X-Report-Missing."""
     from backend.services import report_document as rd
+    if os.getenv("LDM_RESULTS_SOURCE", "db").strip().lower() == "s3":
+        # transition to the database-free service: the cumulative document comes from the S3 store/day objects
+        from backend.service.documents import DocumentError, Target, client, complete
+        t = Target.from_env()
+        try:
+            text, n, keys = complete(client(t), t)
+        except DocumentError as exc:
+            raise HTTPException(409, str(exc)) from None
+        except Exception as exc:  # noqa: BLE001 - credentials / network: a clear error, never a partial report
+            rd.log.exception("cumulative report from S3 failed")
+            raise HTTPException(503, f"Reading the reports from S3 failed ({type(exc).__name__}).") from None
+        return Response(text.encode("utf-8"), media_type="text/csv; charset=utf-8",
+                        headers=rd.response_headers(rd.cumulative_download_name(), [], n))
     rows, missing, stats = rd.build_cumulative(state.db._query, ge.settings_from_config(state.cfg),
                                                state.cfg.storage_dir, _classes(state))
     problems = rd.validate(rows, allow_empty=True)

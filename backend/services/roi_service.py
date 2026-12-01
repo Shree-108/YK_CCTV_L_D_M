@@ -57,9 +57,14 @@ MODELS_DIR = PROJECT_ROOT / "models" / "roi_segmenter"
 HF_IDS = {"segformer-b2-finetuned-ade-512-512": "nvidia/segformer-b2-finetuned-ade-512-512",
           "segformer-b4-finetuned-ade-512-512": "nvidia/segformer-b4-finetuned-ade-512-512",
           "upernet-convnext-tiny": "openmmlab/upernet-convnext-tiny"}
-ROI_RGB = (135, 206, 250)                                 # light sky blue
+ROI_RGB = (30, 64, 175)                                   # dark royal blue: the ROI boundary + label (default)
 ROI_BGR = (ROI_RGB[2], ROI_RGB[1], ROI_RGB[0])
-ROI_LABEL = "Monitored region"
+ROI_FILL_RGB = (173, 216, 230)                            # light blue: subtle translucent fill inside the ROI
+ROI_FILL_BGR = (ROI_FILL_RGB[2], ROI_FILL_RGB[1], ROI_FILL_RGB[0])
+ROI_TEXT_BGR = ROI_FILL_BGR                               # ROI lines on the dark HUD panel
+OUTSIDE_GREY = 170.0                                      # grey the excluded (unmonitored) area is washed towards
+ROI_LABEL = "Monitored pavement (ROI)"
+OUTSIDE_ROI = "outside_roi"                               # reason of a box excluded by the ROI (filter mode)
 NO_LITTER_MSG = "No litter found in the monitored region"
 UNIFORM_MSG = "uniform region: no colour or texture anomalies"
 PEOPLE_COCO = {0, 1, 2, 3, 5, 7}                          # person, bicycle, car, motorcycle, bus, truck
@@ -88,7 +93,7 @@ class HFSegmenter:
     """Any Hugging Face ADE20K semantic segmentation model (SegFormer, UperNet, BEiT, DPT) from local files."""
 
     def __init__(self, name: str, ground_classes: Sequence[str], work_width: int = 640,
-                 unknown_classes: Sequence[str] = ()) -> None:
+                 unknown_classes: Sequence[str] = (), grow_classes: Sequence[str] = ()) -> None:
         import torch
         from transformers import AutoModelForSemanticSegmentation
 
@@ -110,12 +115,18 @@ class HFSegmenter:
             raise ValueError(f"{self.name} has none of the ground classes {sorted(wanted)}")
         unk = {c.strip().lower() for c in unknown_classes} - wanted
         self.unknown_idx = [i for i, n in id2label.items() if n.lower() in unk]
+        grow = {c.strip().lower() for c in grow_classes} - wanted - unk
+        self.grow_idx = [i for i, n in id2label.items() if n.lower() in grow]
         self._lock = threading.Lock()
 
     def ground_prob(self, bgr: np.ndarray) -> np.ndarray:
         return self.ground_and_unknown(bgr)[0]
 
     def ground_and_unknown(self, bgr: np.ndarray) -> tuple[np.ndarray, Optional[np.ndarray]]:
+        return self.segment_all(bgr)[:2]
+
+    def segment_all(self, bgr: np.ndarray) -> tuple[np.ndarray, Optional[np.ndarray], Optional[np.ndarray]]:
+        """(P(ground), P(person/vehicle) or None, P(grow classes) or None) at work resolution."""
         h, w = bgr.shape[:2]
         W = self.work_width
         H = max(32, int(round(h * W / w / 32)) * 32)
@@ -130,7 +141,8 @@ class HFSegmenter:
             sm = logits[0].softmax(0)
             prob = sm[self.ground_idx].sum(0).numpy()
             unknown = sm[self.unknown_idx].sum(0).numpy().astype(np.float32) if self.unknown_idx else None
-        return prob.astype(np.float32), unknown
+            grow = sm[self.grow_idx].sum(0).numpy().astype(np.float32) if self.grow_idx else None
+        return prob.astype(np.float32), unknown, grow
 
 
 _SEG: dict[tuple, Segmenter] = {}
@@ -143,11 +155,12 @@ def get_segmenter(r: Any) -> Segmenter:
     if _SEG_OVERRIDE is not None:
         return _SEG_OVERRIDE
     unknown = tuple(getattr(r, "unknown_classes", ()) or ())
-    key = (r.model, tuple(r.ground_classes), r.work_width, unknown)
+    grow = tuple(getattr(r, "grow_classes", ()) or ())
+    key = (r.model, tuple(r.ground_classes), r.work_width, unknown, grow)
     with _SEG_LOCK:
         if key not in _SEG:
             t0 = time.perf_counter()
-            _SEG[key] = HFSegmenter(r.model, r.ground_classes, r.work_width, unknown)
+            _SEG[key] = HFSegmenter(r.model, r.ground_classes, r.work_width, unknown, grow)
             log.info("ROI segmenter %s loaded in %.1f s (ground classes %s)", r.model, time.perf_counter() - t0,
                      ", ".join(r.ground_classes))
         return _SEG[key]
@@ -191,6 +204,33 @@ def segment(seg: Any, bgr: np.ndarray) -> tuple[np.ndarray, Optional[np.ndarray]
     """(P(ground), P(person/vehicle) or None) - segmenters without ``ground_and_unknown`` have no unknown pixels."""
     fn = getattr(seg, "ground_and_unknown", None)
     return fn(bgr) if callable(fn) else (seg.ground_prob(bgr), None)
+
+
+def segment_all(seg: Any, bgr: np.ndarray) -> tuple[np.ndarray, Optional[np.ndarray], Optional[np.ndarray]]:
+    """(P(ground), P(person/vehicle) or None, P(grow classes) or None)."""
+    fn = getattr(seg, "segment_all", None)
+    return fn(bgr) if callable(fn) else (*segment(seg, bgr), None)
+
+
+def grow_from_seeds(seed: np.ndarray, extended: np.ndarray, min_seed_frac: float,
+                    max_dist_px: float = 0.0) -> tuple[np.ndarray, float]:
+    """Seeded growth: the connected components of ``extended`` (ground OR grow-class pixels) that are anchored by
+    outdoor ground - at least ``min_seed_frac`` of the component is ``seed`` - join the region. A floor-like area
+    with no outdoor ground in it (the shop interior) never qualifies. ``max_dist_px`` > 0: only grow-class pixels
+    within that distance of a seed pixel take part (fills the gaps of patchy night pavement without annexing a
+    large floor-labelled area next to it, e.g. the road beyond the kerb). Returns (region, share added by growth)."""
+    if max_dist_px > 0 and seed.any():
+        dist = cv2.distanceTransform((~seed).astype(np.uint8), cv2.DIST_L2, 5)
+        extended = (extended & (dist <= max_dist_px)) | seed
+    n, lab, st, _ = cv2.connectedComponentsWithStats(extended.astype(np.uint8), connectivity=8)
+    if n <= 1:
+        return seed.copy(), 0.0
+    seeds_in = np.bincount(lab[seed], minlength=n)
+    keep = np.zeros(n, bool)
+    keep[1:] = (seeds_in[1:] > 0) & (seeds_in[1:] >= min_seed_frac * st[1:, cv2.CC_STAT_AREA])
+    region = keep[lab] | seed
+    total = int(region.sum())
+    return region, (float((region & ~seed).sum()) / total if total else 0.0)
 
 
 def vote(probs: Sequence[np.ndarray], threshold: float, majority: float,
@@ -370,6 +410,9 @@ class BuildResult:
     mask: np.ndarray                          # cleaned mask at work resolution
     reference: np.ndarray                     # median frame (reference image)
     note: str
+    # per input frame: bool person / vehicle mask at work resolution (None: segmenter has no unknown classes) -
+    # the S3 service measures how much of the region each screenshot can actually see
+    unknowns: list = field(default_factory=list)
 
 
 def build_roi(frames: Sequence[np.ndarray], r: Any, segmenter: Optional[Segmenter] = None) -> BuildResult:
@@ -380,22 +423,32 @@ def build_roi(frames: Sequence[np.ndarray], r: Any, segmenter: Optional[Segmente
     seg = segmenter or get_segmenter(r)
     h0, w0 = frames[0].shape[:2]
     probs: list[np.ndarray] = []
+    grows: list[Optional[np.ndarray]] = []
     unknowns: list[Optional[np.ndarray]] = []
     for f in frames:
-        p, u = segment(seg, f if f.shape[:2] == (h0, w0) else cv2.resize(f, (w0, h0)))
+        p, u, g = segment_all(seg, f if f.shape[:2] == (h0, w0) else cv2.resize(f, (w0, h0)))
         probs.append(p)
+        grows.append(g)
         unknowns.append(None if u is None else u >= getattr(r, "unknown_prob", 0.5))
     ph, pw = probs[0].shape[:2]
     seen = [float(u.mean()) for u in unknowns if u is not None]
     unknown_share = float(np.mean(seen)) if seen else 0.0
     mask, share = vote(probs, r.ground_prob_threshold, r.vote_majority, unknowns)
     region = clean_mask(mask, r)
+    grown_share = 0.0
+    if getattr(r, "grow_classes", None) and all(g is not None for g in grows) and region.any():
+        # night / low-light pavement is often labelled "floor": it joins only where outdoor ground anchors it
+        probs = [np.minimum(1.0, p + g) for p, g in zip(probs, grows)]
+        ext, share = vote(probs, r.ground_prob_threshold, r.vote_majority, unknowns)
+        region, grown_share = grow_from_seeds(region, clean_mask(ext, r), r.grow_min_seed_frac,
+                                              r.grow_max_dist_frac * pw)
+        region = clean_mask(region, r)
     polygons = mask_to_polygons(region, r)
     ref = (frames[0].copy() if len(frames) == 1
            else np.median(np.stack([f if f.shape[:2] == (h0, w0) else cv2.resize(f, (w0, h0)) for f in frames]),
                           axis=0).astype(np.uint8))
     if not polygons:
-        return BuildResult(None, region, ref, "no outdoor ground (road / sidewalk / path / earth) found")
+        return BuildResult(None, region, ref, "no outdoor ground (road / sidewalk / path / earth) found", unknowns)
     poly_mask = polygons_mask(polygons, (ph, pw))
     area = float(poly_mask.mean())
     mean_p = float(np.mean([(p if p.shape[:2] == (ph, pw) else cv2.resize(p, (pw, ph)))[poly_mask].mean()
@@ -410,9 +463,10 @@ def build_roi(frames: Sequence[np.ndarray], r: Any, segmenter: Optional[Segmente
     rec = {"polygons": polygons, "source": "auto", "confidence": conf, "needs_review": needs_review,
            "approved": False, "unknown_px_share": round(unknown_share, 4),
            "frame_signature": frame_signature(ref), "area_frac": round(area, 4), "frames_used": len(frames),
+           "grown_share": round(grown_share, 4),
            "frame_size": [int(w0), int(h0)], "model": getattr(seg, "name", "segmenter"),
            "ground_classes": list(r.ground_classes), "note": note}
-    return BuildResult(rec, region, ref, note)
+    return BuildResult(rec, region, ref, note, unknowns)
 
 
 # ============================================================================================ store
@@ -1038,10 +1092,17 @@ def roi_detect(engine: Any, frame: np.ndarray, settings: Any, ctx: Optional[RoiC
     r = settings.roi
     block = ctx.summary()
     block.update(status="checked", gate=None, candidates=[], dropped_outside=0, detector_run=True, message=None)
+    block["mode"] = r.detection_mode
     if not ctx.active:
         if ctx.on_failure == "skip":
             block.update(status="roi_not_determined", detector_run=False)
             return [], InferenceInfo(), block
+        dets, info = engine.detect_many([frame], settings, force_tiling)[0]
+        return dets, info, block
+    if r.detection_mode == "filter":
+        # the UNCHANGED full-frame call (same pixels, imgsz, tiling as without an ROI): in-region recall is exactly
+        # the full-frame recall. The caller marks boxes off the pavement with exclude_outside_roi() AFTER the
+        # confidence filters, so they are kept as evidence (reason outside_roi) but never counted.
         dets, info = engine.detect_many([frame], settings, force_tiling)[0]
         return dets, info, block
     mask = ctx.mask(frame.shape)
@@ -1069,6 +1130,50 @@ def roi_detect(engine: Any, frame: np.ndarray, settings: Any, ctx: Optional[RoiC
     info.extra["roi_crop"] = [x1, y1, x2, y2]
     block["dropped_outside"] = dropped
     return dets, info, block
+
+
+def on_pavement(boxes: Sequence[Sequence[float]], mask: np.ndarray, r: Any) -> list[bool]:
+    """Object-level spatial validation ("filter" mode). A box is on the monitored pavement when
+      its ground-contact point (bottom centre) lies inside the region grown by ``boundary_tolerance_frac`` of the
+      frame width AND >= ``min_contact_overlap`` of the box is inside, OR
+      >= ``min_mask_overlap`` of the box is inside.
+    So litter whose box partly crosses the ROI edge is kept, while objects standing on racks / counters / the road
+    (contact point outside, little overlap) are not."""
+    h, w = mask.shape[:2]
+    m = mask.astype(np.uint8)
+    ii = cv2.integral(m)
+    tol = int(round(r.boundary_tolerance_frac * w))
+    grown = cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * tol + 1, 2 * tol + 1))) if tol > 0 else m
+    out = []
+    for b in boxes:
+        x1, _, x2, y2 = b[:4]
+        cx, cy = int(np.clip(round((x1 + x2) / 2), 0, w - 1)), int(np.clip(round(y2) - 1, 0, h - 1))
+        ov = _overlap_frac(ii, b, w, h)
+        out.append(bool((grown[cy, cx] and ov >= r.min_contact_overlap) or ov >= r.min_mask_overlap))
+    return out
+
+
+def exclude_outside_roi(dets: list, ctx: Optional[RoiContext], shape: tuple[int, ...], r: Any,
+                        block: Optional[dict[str, Any]]) -> int:
+    """"filter" mode, after the confidence filters / single-image confirmation / physical validation: every box off
+    the pavement becomes REJECTED with reason ``outside_roi`` (kept as evidence, drawn grey without a class, never
+    counted, alerted on or written as litter). Their earlier status is listed in ``block["excluded_outside"]``.
+    Returns the number of excluded boxes that were litter or under review before. No-op without an active ROI."""
+    from backend.detection.types import REJECTED
+    if ctx is None or not ctx.active or block is None or block.get("mode") != "filter" or not dets:
+        return 0
+    inside = on_pavement([d.bbox for d in dets], ctx.mask(shape), r)
+    excluded = []
+    for d, ok in zip(dets, inside):
+        if ok:
+            continue
+        if d.status != REJECTED:
+            excluded.append({"class": d.cls_name, "confidence": round(float(d.confidence), 4),
+                             "bbox": [round(float(v), 1) for v in d.bbox], "status_before": d.status})
+            d.reject(OUTSIDE_ROI)
+    block["excluded_outside"] = excluded
+    block["dropped_outside"] = len(excluded)
+    return sum(1 for e in excluded if e["status_before"] in ("confirmed", "candidate"))
 
 
 def resolve_candidates(block: Optional[dict[str, Any]], confirmed: Sequence[Sequence[float]]) -> None:
@@ -1142,18 +1247,28 @@ def roi_line_px(width: int, frac: float = 0.004, min_px: int = 4) -> int:
 
 
 def draw_roi(img: np.ndarray, block: Optional[dict[str, Any]], *, draw_label: bool = True,
-             outline_frac: float = 0.004, outline_min_px: int = 4, fill_alpha: float = 0.20) -> None:
-    """Light-blue (RGB 135,206,250) polygons: outline max(4 px, 0.4 % of the width), 20 % translucent fill, label
-    "Monitored region" with the font scaled to the image width; candidates as small boxes. In place."""
+             outline_frac: float = 0.004, outline_min_px: int = 4, fill_alpha: float = 0.12,
+             outside_alpha: float = 0.65) -> None:
+    """The monitored pavement, drawn in place on an ANNOTATED copy (never on the detector's input):
+    the area outside the polygons washed towards grey (``outside_alpha``: excluded / unmonitored, not "clean"),
+    a subtle light-blue (RGB 173,216,230) ``fill_alpha`` fill inside, a dark royal-blue (RGB 30,64,175) outline
+    max(4 px, 0.4 % of the width) and the label "Monitored pavement (ROI)" scaled to the image width;
+    colour candidates as small boxes. Detection boxes are drawn on top afterwards (visualization.annotate_litter)."""
     if not block:
         return
     h, w = img.shape[:2]
     polys = block.get("polygons") or []
     if block.get("applied") and polys:
         m = polygons_mask(polys, (h, w))
+        g = float(np.clip(outside_alpha, 0.0, 0.9))
+        out = ~m
+        if out.any() and g > 0:              # desaturate + lighten: the context stays readable, clearly excluded
+            px = img[out].astype(np.float32)
+            grey = (px @ np.array([0.114, 0.587, 0.299], np.float32))[:, None] * 0.7 + OUTSIDE_GREY * 0.3
+            img[out] = np.clip(px * (1 - g) + grey * g, 0, 255).astype(np.uint8)
         a = float(np.clip(fill_alpha, 0.0, 1.0))
         if m.any() and a > 0:
-            img[m] = (img[m].astype(np.float32) * (1 - a) + np.array(ROI_BGR, np.float32) * a).astype(np.uint8)
+            img[m] = (img[m].astype(np.float32) * (1 - a) + np.array(ROI_FILL_BGR, np.float32) * a).astype(np.uint8)
         t = roi_line_px(w, outline_frac, outline_min_px)
         for p in polys:
             cv2.polylines(img, [_px(p["points"], w, h)], True, ROI_BGR, t, cv2.LINE_AA)
@@ -1161,20 +1276,21 @@ def draw_roi(img: np.ndarray, block: Optional[dict[str, Any]], *, draw_label: bo
                 cv2.polylines(img, [_px(hole, w, h)], True, ROI_BGR, t, cv2.LINE_AA)
         if draw_label:
             pts = _px(polys[0]["points"], w, h)
-            x, y = int(pts[:, 0].min()), int(pts[:, 1].min())
-            fs = max(0.5, w / 1100.0)                       # 2560 px wide -> ~2.3, 1280 -> ~1.16
+            fs = max(0.5, w / 2200.0)                       # 2560 px wide -> ~1.16, 1280 -> ~0.58
+            # top centre of the main polygon: clear of the HUD panel (top-left) and of most litter (lower frame)
+            cx, y = int((pts[:, 0].min() + pts[:, 0].max()) / 2), int(pts[:, 1].min())
             ft = max(1, int(round(fs * 1.6)))
             pad = max(4, int(round(6 * fs)))
             label = ROI_LABEL + (" (needs review)" if block.get("needs_review") else "")
             (tw, th), base = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, fs, ft)
-            x = int(np.clip(x + t + 4, 0, max(0, w - tw - 2 * pad)))
+            x = int(np.clip(cx - tw // 2 - pad, 0, max(0, w - tw - 2 * pad)))
             y = int(np.clip(y + t + 4, 0, max(0, h - th - base - 2 * pad)))
             cv2.rectangle(img, (x, y), (x + tw + 2 * pad, y + th + base + 2 * pad), ROI_BGR, -1)
-            cv2.putText(img, label, (x + pad, y + pad + th), cv2.FONT_HERSHEY_SIMPLEX, fs, (40, 40, 40), ft,
+            cv2.putText(img, label, (x + pad, y + pad + th), cv2.FONT_HERSHEY_SIMPLEX, fs, (255, 255, 255), ft,
                         cv2.LINE_AA)
     for c in block.get("candidates") or []:
         x1, y1, x2, y2 = (int(round(v)) for v in c["bbox"])
-        col = (0, 140, 255) if c.get("state") == "confirmed" else ROI_BGR
+        col = (0, 140, 255) if c.get("state") == "confirmed" else ROI_FILL_BGR
         cv2.rectangle(img, (x1 - 2, y1 - 2), (x2 + 2, y2 + 2), col, 1 if c.get("state") == "possible" else 2,
                       cv2.LINE_AA)
 

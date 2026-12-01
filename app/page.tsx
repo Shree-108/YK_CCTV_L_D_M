@@ -1,12 +1,6 @@
-import { Suspense } from 'react'
-import Feature from '@/frontend/features/dashboard/DashboardPage'
+import { redirect } from 'next/navigation'
 
-export const metadata = { title: 'Dashboard · Yatrikart' }   // the layout's title template does not apply to the root page itself
-
+// The database-free S3 app has no overview dashboard: the start page is Video Analysis.
 export default function Page() {
-  return (
-    <Suspense>
-      <Feature />
-    </Suspense>
-  )
+  redirect('/detect/video')
 }

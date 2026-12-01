@@ -280,6 +280,8 @@ export interface RoiBlock {
   polygons?: { points: [number, number][]; holes: [number, number][][] }[]
   status?: 'clean' | 'litter' | 'checked' | 'roi_not_determined' | 'roi_pending'; message?: string | null; warning?: string | null
   candidates?: RoiCandidate[]; remark_tags?: string[]; notes?: string[]
+  /** S3 analysis service: automatic region judged reliable (confidence + area); reason when it is not */
+  reliable?: boolean; reason?: string | null; dropped_outside?: number
   frames_by_status?: Record<string, number>; possible_candidates?: number; static_confirmed?: number
 }
 

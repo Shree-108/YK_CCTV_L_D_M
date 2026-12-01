@@ -4,7 +4,7 @@
 // four screenshots (original + annotated), summary and reports. Nothing to click after the drop.
 // Logic (validation, duplicate-drop guard, lifecycle, labels) lives in frontend/lib/autoAnalysis.ts (unit-tested).
 import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, Check, CircleSlash, Download, FileText, FileVideo, Info, Layers, Loader2, RotateCcw, ScanSearch, SlidersHorizontal, X } from 'lucide-react'
+import { AlertTriangle, Check, CircleSlash, Download, FileText, FileVideo, ImageIcon, Info, Layers, Loader2, RotateCcw, ScanSearch, SlidersHorizontal, X } from 'lucide-react'
 import { downloadFile, url } from '../../api/client'
 import { Api } from '../../api/endpoints'
 import type { SampledFrame, SampledJob, SampledStage } from '../../api/sampledTypes'
@@ -150,8 +150,8 @@ export function AutoUpload({ onJob, onAdvanced }: { onJob: (jobId: string) => vo
             <li key={i} className="flex gap-3"><span className="flex size-5 shrink-0 items-center justify-center rounded-full border border-line-strong text-[11px] font-semibold text-fg">{i + 1}</span>{t}</li>
           ))}
         </ol>
-        <p className="mt-3 text-[12px] text-fg-3">Four representative screenshots are analysed, not every frame. For every frame and unique litter events, use Full video (tracking).</p>
-        <Button size="sm" variant="ghost" icon={SlidersHorizontal} className="mt-3" onClick={onAdvanced}>Review settings before analysis</Button>
+        <p className="mt-3 text-[12px] text-fg-3">Four representative screenshots are analysed, not every frame. The annotated screenshots and the CSV are stored in S3.</p>
+        {false && <Button size="sm" variant="ghost" icon={SlidersHorizontal} className="mt-3" onClick={onAdvanced}>Review settings before analysis</Button>}
       </Panel>
     </div>
   )
@@ -168,6 +168,7 @@ export function AutoJobView({ job, onNew }: { job: SampledJob; onNew: () => void
   const s = job.summary
   const jobRoi = job.frames.find((f) => f.roi)?.roi ?? null
   const overall = overallLabel(s?.overall_analysis_status)
+  const image = job.kind === 'image'
   const cancel = async () => {
     setCancelling(true)
     try { await Api.sampledCancel(job.id); invalidate(`sampled:job:${job.id}`) } catch (e) { toast({ tone: 'crit', title: 'Could not cancel', body: (e as Error).message }) } finally { setCancelling(false) }
@@ -177,18 +178,18 @@ export function AutoJobView({ job, onNew }: { job: SampledJob; onNew: () => void
   }
   return (
     <>
-      <Panel title={job.video_name ?? 'Video analysis'} icon={FileVideo}
+      <Panel title={job.video_name ?? (image ? 'Image analysis' : 'Video analysis')} icon={image ? ImageIcon : FileVideo}
         subtitle={[job.store_id && `Store ${job.store_id}`, job.camera_id && `Camera ${job.camera_id}`, job.media && duration(job.media.duration_sec), `started ${dateTime(job.created_at)}`].filter(Boolean).join(' · ')}
         actions={<>
           <Badge tone={LIFECYCLE_TONE[l]} dot>{l.replace(/_/g, ' ')}</Badge>
           {!isTerminal(l) && <Button size="sm" variant="ghost" icon={X} loading={cancelling} onClick={cancel}>Cancel</Button>}
-          <Button size="sm" icon={RotateCcw} onClick={onNew}>Analyse another video</Button>
+          <Button size="sm" icon={RotateCcw} onClick={onNew}>{image ? 'Analyse another image' : 'Analyse another video'}</Button>
         </>}>
         <div className="flex flex-col gap-3">
           <LifecycleSteps current={current} stopped={stopped} />
           {job.error && (
             <p className="flex gap-2 rounded-md bg-crit-bg px-3 py-2 text-[12.5px] text-crit"><AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-              <span>{job.error}{l === 'FAILED' ? ' FAILED: nothing about litter can be concluded from this video.' : ''}</span></p>
+              <span>{job.error}{l === 'FAILED' ? ` FAILED: nothing about litter can be concluded from this ${image ? 'image' : 'video'}.` : ''}</span></p>
           )}
           {job.identity && <IdentityBlock identity={job.identity} />}
         </div>
@@ -223,13 +224,13 @@ export function AutoJobView({ job, onNew }: { job: SampledJob; onNew: () => void
           </> : undefined}>
           <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
             <MetricCard label="Total detected objects" value={num(s.total_objects_detected)}
-              tone={s.total_objects_detected ? 'crit' : undefined} hint="high confidence, all screenshots" />
+              tone={s.total_objects_detected ? 'crit' : undefined} hint={image ? 'high confidence' : 'high confidence, all screenshots'} />
             <MetricCard label="Estimated unique objects" value={num(s.unique_objects_estimated)} hint="same object counted once" />
             <MetricCard label="High severity" value={num(s.total_high_severity)} tone={s.total_high_severity ? 'crit' : undefined} hint="per unique object" />
             <MetricCard label="Medium severity" value={num(s.total_medium_severity)} tone={s.total_medium_severity ? 'warn' : undefined} />
             <MetricCard label="Low severity" value={num(s.total_low_severity)} />
             <MetricCard label="Analysis duration" value={typeof s.processing_duration_seconds === 'number' ? `${num(s.processing_duration_seconds, 1)} s` : '—'} />
-            <MetricCard label="Result" value={overall.text} tone={overall.tone} hint={`${s.screenshots_analysed} of ${s.screenshots_planned} screenshots analysed`} />
+            <MetricCard label="Result" value={overall.text} tone={overall.tone} hint={image ? (s.screenshots_analysed ? 'image analysed' : 'image not analysed') : `${s.screenshots_analysed} of ${s.screenshots_planned} screenshots analysed`} />
           </div>
           {(s.review_required === 'TRUE' || s.possible_litter_objects > 0 || s.sampling_adjustments > 0) && (
             <ul className="mt-3 flex flex-col gap-1 text-[12.5px] text-fg-2">
@@ -243,10 +244,10 @@ export function AutoJobView({ job, onNew }: { job: SampledJob; onNew: () => void
       )}
 
       {job.frames.some((f) => f.status !== 'planned') && (
-        <Panel title="Four screenshots" icon={ScanSearch} subtitle={ready ? 'Original and annotated; boxes show the model’s detections and confidence' : 'Screenshots appear as they are extracted and analysed'}
+        <Panel title={image ? 'Image' : 'Four screenshots'} icon={ScanSearch} subtitle={ready ? 'Original and annotated; boxes show the model’s detections and confidence' : image ? 'The image appears when it has been analysed' : 'Screenshots appear as they are extracted and analysed'}
           actions={jobRoi?.applied ? <RegionToggle /> : undefined}>
           {jobRoi && <div className="mb-3"><RoiNotice roi={jobRoi} litter={job.frames.reduce((n, f) => n + (f.counts?.confirmed ?? 0), 0)} /></div>}
-          <div className="grid gap-3 lg:grid-cols-2">{job.frames.map((f) => <AutoFrameCard key={f.idx} frame={f} done={isTerminal(l)} />)}</div>
+          <div className={cx('grid gap-3', !image && 'lg:grid-cols-2')}>{job.frames.map((f) => <AutoFrameCard key={f.idx} frame={f} done={isTerminal(l)} image={image} />)}</div>
         </Panel>
       )}
 
@@ -255,7 +256,7 @@ export function AutoJobView({ job, onNew }: { job: SampledJob; onNew: () => void
   )
 }
 
-export function AutoFrameCard({ frame, done }: { frame: SampledFrame; done: boolean }) {
+export function AutoFrameCard({ frame, done, image: isImage }: { frame: SampledFrame; done: boolean; image?: boolean }) {
   const facts = screenshotFacts(frame)
   const o = frame.outcome ? OUTCOME[frame.outcome] : null
   const pending = !done && !frame.outcome
@@ -266,7 +267,7 @@ export function AutoFrameCard({ frame, done }: { frame: SampledFrame; done: bool
       <div className="relative aspect-video overflow-hidden rounded-md bg-video">
         {src ? (<>
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={url(src)} alt={`Screenshot ${frame.idx}, ${label.toLowerCase()}, at ${frame.video_timestamp}`} loading="lazy" className="size-full object-contain" />
+          <img src={url(src)} alt={isImage ? `Image, ${label.toLowerCase()}` : `Screenshot ${frame.idx}, ${label.toLowerCase()}, at ${frame.video_timestamp}`} loading="lazy" className="size-full object-contain" />
           {overlay && roi && <RegionOverlay regions={roi.polygons} width={frame.image_size?.[0]} height={frame.image_size?.[1]} needsReview={roi.needs_review} />}
         </>) : (
           <div className="flex size-full flex-col items-center justify-center gap-1.5 p-3 text-center text-[12px] text-fg-3">
@@ -284,9 +285,15 @@ export function AutoFrameCard({ frame, done }: { frame: SampledFrame; done: bool
   return (
     <article className="flex min-w-0 flex-col gap-2.5 rounded-xl border border-line bg-panel p-3">
       <header className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-[13px] font-medium text-fg">Screenshot {frame.idx}
-          <span className="ml-2 font-mono text-[12px] font-normal text-fg-3">{frame.video_timestamp} · frame {frame.frame_idx}</span>
-        </div>
+        {isImage ? (
+          <div className="text-[13px] font-medium text-fg">Analysed image
+            {frame.recording_timestamp && <span className="ml-2 font-mono text-[12px] font-normal text-fg-3">captured {frame.recording_timestamp}</span>}
+          </div>
+        ) : (
+          <div className="text-[13px] font-medium text-fg">Screenshot {frame.idx}
+            <span className="ml-2 font-mono text-[12px] font-normal text-fg-3">{frame.video_timestamp} · frame {frame.frame_idx}</span>
+          </div>
+        )}
         <div className="flex items-center gap-1.5">
           {facts.adjusted && <Badge tone="warn" title={frame.sampling_note ?? undefined}>nearest readable frame</Badge>}
           {o ? <Badge tone={o.tone} dot>{o.label}</Badge> : pending ? <Badge>processing</Badge> : null}

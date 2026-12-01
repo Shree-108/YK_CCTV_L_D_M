@@ -108,8 +108,12 @@ class Store:
     camera_ids: tuple[str, ...]
 
 
-def load_store_config(path: Path) -> dict[str, Store]:
-    """storeKey -> Store. Every problem in the file is reported at once; nothing is defaulted."""
+def load_store_config(path: Path, *, partial: bool = False) -> dict[str, Store]:
+    """storeKey -> Store. Every problem in the file is reported at once; nothing is defaulted.
+
+    ``partial`` (the analysis app's store resolution, daily_csv._store): a store whose name or cameras are not known
+    yet may leave ``storeName`` empty and ``camera_ids`` an empty list - nothing is invented for them. Placeholders are
+    still refused. The strict mode (the importer export) keeps requiring both."""
     path = Path(path)
     if not path.is_file():
         raise StoreConfigError(f"store config not found: {path}")
@@ -132,13 +136,15 @@ def load_store_config(path: Path) -> dict[str, Store]:
         bad = len(errors)
         if not isinstance(key, str) or not STORE_KEY_RE.match(key) or PLACEHOLDER_RE.match(key):
             errors.append(f"{where}.storeKey: {key!r} is missing, a placeholder or not a valid S3 folder name")
-        if not isinstance(name, str) or not name.strip() or PLACEHOLDER_RE.match(name.strip()):
+        if partial and name == "":
+            pass                                         # store name not known yet: left empty, never invented
+        elif not isinstance(name, str) or not name.strip() or PLACEHOLDER_RE.match(name.strip()):
             errors.append(f"{where}.storeName: {name!r} is missing or a placeholder")
         elif name != name.strip() or name.startswith(FORMULA_START):
             errors.append(f"{where}.storeName: {name!r} has surrounding spaces or starts with a formula character")
         if isinstance(cart, bool) or not isinstance(cart, int) or cart < 0:
             errors.append(f"{where}.cart_id: {cart!r} must be a whole number >= 0 (no default is used)")
-        if not isinstance(cams, list) or not cams:
+        if not isinstance(cams, list) or (not cams and not partial):
             errors.append(f"{where}.camera_ids: must be a non-empty list")
         else:
             for c in cams:
@@ -155,6 +161,38 @@ def load_store_config(path: Path) -> dict[str, Store]:
     if errors:
         raise StoreConfigError(f"{path.name} is not usable:\n  - " + "\n  - ".join(errors))
     return stores
+
+
+def default_store_key(path: Path) -> Optional[str]:
+    """``default_store`` of the store config: the store an analysis belongs to when none is resolved from the
+    request (explicit valid store id, or a camera listed for a store). None when unset or not a listed store."""
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    key = doc.get("default_store") if isinstance(doc, dict) else None
+    return key if isinstance(key, str) and STORE_KEY_RE.match(key) and not PLACEHOLDER_RE.match(key) else None
+
+
+def resolve_store(path: Path, store_id: Optional[str], camera_id: Optional[str]) -> tuple[Optional[Store], str]:
+    """(store, how) for one analysis, from config/store_config.json (the authoritative source):
+    an explicitly supplied store id that is configured -> "supplied"; else the store listing the camera -> "camera";
+    else the configured ``default_store`` -> "default"; else (None, "unresolved"). Never raises."""
+    try:
+        stores = load_store_config(path, partial=True)
+    except ExportError:
+        return None, "unresolved"
+    key = _known(store_id)
+    if key and key in stores:
+        return stores[key], "supplied"
+    if camera_id:
+        st = next((s for s in stores.values() if camera_id in s.camera_ids), None)
+        if st is not None:
+            return st, "camera"
+    dflt = default_store_key(path)
+    if dflt and dflt in stores:
+        return stores[dflt], "default"
+    return None, "unresolved"
 
 
 def store_for(stores: dict[str, Store], store_key: Optional[str], camera_id: Optional[str]) -> Store:

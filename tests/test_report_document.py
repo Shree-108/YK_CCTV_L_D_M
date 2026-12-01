@@ -154,8 +154,10 @@ def test_api_document_download(app_client, cfg):
     assert res.headers["content-type"].startswith("text/csv")
     assert res.content.startswith(HEADER.encode()) and not res.content.startswith(b"\xef\xbb\xbf")
     (r,) = parse(res.content.decode("utf-8"))
-    assert r["storeKey"] == "" and r["date"] == "2026-11-19T00:00:00+05:30"   # app config: placeholder store file
-    assert "storeKey/cartId/storeName" in res.headers["x-report-missing"]
+    # app config: config/store_config.json default_store cart_50 (store name not known yet -> left empty)
+    assert (r["storeKey"], r["cartId"], r["storeName"]) == ("cart_50", "50", "")
+    assert r["date"] == "2026-11-19T00:00:00+05:30"
+    assert "storeKey/cartId/storeName" not in res.headers.get("x-report-missing", "")
     assert int(r["totalEntries"]) == len(json.loads(r["entries"]))
     # existing formats are unchanged
     assert app_client.get(base, params={"format": "csv"}).content.startswith(b"timestamp,camera_id,")

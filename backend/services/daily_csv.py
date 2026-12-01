@@ -254,16 +254,10 @@ def append(storage_dir: Path, *, store_key: str, cart_id: str, store_name: str, 
 
 # ============================================================================================ from a finished scan
 def _store(settings: Any, store_id: Optional[str], camera_id: str) -> tuple[str, str, str]:
-    """(storeKey, cartId, storeName) from config/store_config.json; UNASSIGNED when it cannot be resolved."""
+    """(storeKey, cartId, storeName) from config/store_config.json: a configured supplied store, else the store
+    listing the camera, else the config's ``default_store`` (garbage_export.resolve_store); UNASSIGNED when none."""
     from backend.services import garbage_export as ge
-    try:
-        stores = ge.load_store_config(settings.store_config)
-    except ge.ExportError:
-        return UNASSIGNED, "", ""
-    key = ge._known(store_id)
-    st = stores.get(key) if key else None
-    if st is None and camera_id:
-        st = next((s for s in stores.values() if camera_id in s.camera_ids), None)
+    st, _how = ge.resolve_store(settings.store_config, store_id, camera_id)
     if st is None:
         return UNASSIGNED, "", ""
     return st.key, str(st.cart_id), st.name

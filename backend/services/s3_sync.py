@@ -51,6 +51,10 @@ def upload_job(query: Any, settings: Any, job_id: str, *, s3: Any, bucket: str,
     if not entries:
         res["skipped"] = "no screenshot with a recording time"
         return res
+    if eid == UNASSIGNED_CART:                    # never file outputs under cart_unassigned (owner 2026-12-01)
+        res.update(ok=False, skipped="no store resolved from config/store_config.json (set default_store); "
+                                      "nothing uploaded")
+        return res
 
     text, _ = s3l.read_text(s3, bucket, csv_key)
     if any(r.get("jobId") == job_id for r in s3l.csv_rows(text)):

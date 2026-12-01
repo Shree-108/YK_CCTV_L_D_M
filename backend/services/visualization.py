@@ -25,6 +25,10 @@ LITTER_BOX = (0, 90, 255)          # DETECTED: orange-red, solid
 REVIEW_BOX = (0, 215, 255)         # UNDER REVIEW (candidate): amber, dashed
 LOW_BOX = (200, 160, 120)          # LOW (weak): blue-grey, dashed, not counted
 REJECTED_BOX = (150, 150, 150)     # REJECTED by a filter: grey, dotted
+# rejections of the physical-object validation (backend/detection/object_validation.py) -> neutral wording
+NOT_LITTER = {"shadow_boundary": "shadow edge", "surface_pattern": "surface pattern"}
+# boxes the monitored pavement region excluded (roi_service.OUTSIDE_ROI): never shown with a litter class or score
+EXCLUDED = {"outside_roi": "outside ROI - excluded"}
 
 
 def _overlaps(r: tuple[int, int, int, int], placed: list[tuple[int, int, int, int]]) -> bool:
@@ -137,16 +141,18 @@ def hud_counts(dets: Sequence[Detection]) -> dict[str, int]:
 
 def annotate_litter(frame: np.ndarray, dets: Sequence[Detection], header: Sequence[str] = (),
                     show_rejected: bool = True, label_rejected: bool = True, max_listed: int = 5,
-                    roi: Optional[dict] = None, roi_text: Optional[dict] = None) -> np.ndarray:
+                    roi: Optional[dict] = None, roi_text: Optional[dict] = None,
+                    roi_style: Optional[dict] = None) -> np.ndarray:
     """Operator view of one frame: every detection by status (see module doc) and a HUD with the counts.
     ``header``: extra first HUD lines (camera / store / time). Labels never cover a DETECTED box.
     ``roi``: roi_service block drawn under the boxes (monitored region, candidates; settings.roi.draw_overlay);
     ``roi_text``: the block whose status lines (warning, "No litter found in the monitored region") join the HUD -
-    shown even when the overlay drawing is switched off."""
+    shown even when the overlay drawing is switched off. ``roi_style``: draw_roi keyword overrides (settings.roi).
+    Drawn on a copy after inference: the overlay never changes the detector's pixels."""
     img = frame.copy()
     if roi:
         from backend.services.roi_service import draw_roi
-        draw_roi(img, roi)
+        draw_roi(img, roi, **(roi_style or {}))
     h, w = img.shape[:2]
     s = float(np.clip(w / 900, 0.6, 1.4))
     thick = max(2, int(round(2 * s)))
@@ -175,9 +181,12 @@ def annotate_litter(frame: np.ndarray, dets: Sequence[Detection], header: Sequen
     for d in rejected:
         x1, y1, x2, y2 = box(d)
         _dashed_rect(img, (x1, y1), (x2, y2), REJECTED_BOX, 1, 3)
-        if label_rejected:
-            _tag(img, f"{d.cls_name} {d.confidence * 100:.0f}% {d.reason or 'rejected'}", x1, y1, REJECTED_BOX,
-                 fs * 0.85, placed, litter_boxes)
+        if label_rejected and d.reason not in EXCLUDED:     # off-ROI boxes: outline only, counted in the HUD
+            # physical-object validation: never a litter class or score on a shadow / surface pattern
+            text = (f"not litter: {NOT_LITTER[d.reason]}" if d.reason in NOT_LITTER
+                    else EXCLUDED[d.reason] if d.reason in EXCLUDED
+                    else f"{d.cls_name} {d.confidence * 100:.0f}% {d.reason or 'rejected'}")
+            _tag(img, text, x1, y1, REJECTED_BOX, fs * 0.85, placed, litter_boxes)
     for x1, y1, x2, y2 in litter_boxes:   # outlines last: a DETECTED box is never hidden under a label
         cv2.rectangle(img, (x1, y1), (x2, y2), LITTER_BOX, thick + 1, cv2.LINE_AA)
 
@@ -185,14 +194,20 @@ def annotate_litter(frame: np.ndarray, dets: Sequence[Detection], header: Sequen
     counts = hud_counts(dets)
     lines += [(f"Litter detected: {counts['litter']}", (255, 255, 255)),
               (f"Under review: {counts['under_review']}", REVIEW_BOX)]
-    if rejected:
-        lines.append((f"Rejected by filters: {len(rejected)}", REJECTED_BOX))
+    not_litter = sum(1 for d in rejected if d.reason in NOT_LITTER)
+    excluded = sum(1 for d in rejected if d.reason in EXCLUDED)
+    if not_litter:
+        lines.append((f"Not litter (shadow / surface pattern): {not_litter}", REJECTED_BOX))
+    if excluded:
+        lines.append((f"Excluded (outside monitored pavement): {excluded}", REJECTED_BOX))
+    if len(rejected) > not_litter + excluded:
+        lines.append((f"Rejected by filters: {len(rejected) - not_litter - excluded}", REJECTED_BOX))
     lines += [(f"{display_name(d.cls_name)} - {d.confidence * 100:.0f}%", (200, 200, 200)) for d in litter[:max_listed]]
     if len(litter) > max_listed:
         lines.append((f"+{len(litter) - max_listed} more", (170, 170, 170)))
     if roi_text:
-        from backend.services.roi_service import ROI_BGR, banner_lines
-        lines += [(t, (80, 170, 255) if t.startswith("WARNING") else ROI_BGR) for t in banner_lines(roi_text)]
+        from backend.services.roi_service import ROI_TEXT_BGR, banner_lines
+        lines += [(t, (80, 170, 255) if t.startswith("WARNING") else ROI_TEXT_BGR) for t in banner_lines(roi_text)]
     hs = 0.52 * s
     sizes = [cv2.getTextSize(t, FONT, hs, 1) for t, _ in lines]
     lh = max(th + base for (_, th), base in sizes) + 8

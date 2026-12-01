@@ -17,6 +17,7 @@ class Detection:
     reason: Optional[str] = None      # why rejected (size, aspect, class) or "moving"
     track_id: Optional[int] = None
     source: str = "full"              # "full" or "tile:<i>" (diagnostics for tiled inference)
+    validation: Optional[dict[str, Any]] = None   # physical-object validation (object_validation.Verdict)
 
     @property
     def area(self) -> float:
@@ -34,6 +35,8 @@ class Detection:
             d["track_id"] = self.track_id
         if priority:
             d["priority"] = priority
+        if self.validation:
+            d["validation"] = self.validation
         return d
 
 

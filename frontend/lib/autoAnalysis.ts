@@ -102,6 +102,7 @@ const OVERALL: Record<string, { text: string; tone: 'ok' | 'warn' | 'crit' | 'ne
   LITTER_OBSERVED: { text: 'Litter detected', tone: 'crit' },
   // never "clean": the model can miss litter
   NO_LITTER_OBSERVED: { text: 'No litter detected by the model', tone: 'neutral' },
+  NEEDS_REVIEW: { text: 'Needs review: monitored pavement not determined or not visible', tone: 'warn' },
   INCOMPLETE_LITTER_OBSERVED: { text: 'Litter detected (incomplete analysis)', tone: 'crit' },
   INCOMPLETE_NO_LITTER_IN_ANALYSED_SCREENSHOTS: { text: 'Incomplete: no litter detected in the readable screenshots', tone: 'warn' },
   FAILED: { text: 'FAILED', tone: 'crit' },

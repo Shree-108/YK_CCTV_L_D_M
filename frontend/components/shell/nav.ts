@@ -10,20 +10,21 @@ export interface NavGroup { label: string; items: NavItem[]; hidden?: boolean }
 
 // The sidebar shows the core workflow (Workspace) and System pages. Advanced tools are hidden from the sidebar
 // but remain reachable through the Ctrl+K command palette and in-page links.
+// Database-free S3 app (backend/service/app.py): the sidebar shows exactly Image Analysis, Video Analysis and Results.
+// System Health and the other pages stay in the code (Retired group) but are not shown in the shell; the backend
+// health endpoints (/api/health, /api/v1/health, /api/system/health) remain for deployment checks.
 export const NAV: NavGroup[] = [
   { label: 'Workspace', items: [
+    { href: '/detect/image', label: 'Image Analysis', icon: ImageIcon, description: 'Upload a CCTV image and its capture date: it is analysed and stored in S3' },
+    { href: '/detect/video', label: 'Video Analysis', icon: FileVideo, description: 'Upload a CCTV video and its recording date: four screenshots are analysed and stored in S3' },
+    { href: '/checks', label: 'Results', icon: ListChecks, description: 'Every analysed screenshot from S3 and the complete CSV' },
+  ] },
+  { label: 'Retired', hidden: true, items: [
+    { href: '/system', label: 'System Health', icon: Activity, description: 'Backend, model and S3 storage status' },
     { href: '/', label: 'Overview', icon: LayoutGrid, description: 'Litter events, trends, stores and recent analyses' },
-    { href: '/detect/image', label: 'Image Analysis', icon: ImageIcon, description: 'Upload a CCTV image and detect litter' },
-    { href: '/detect/video', label: 'Video Analysis', icon: FileVideo, description: 'Track litter through a whole CCTV video' },
     { href: '/alerts', label: 'Alerts', icon: AlertTriangle, badge: 'newAlerts', description: 'Detected litter incidents' },
-    { href: '/checks', label: 'Results', icon: ListChecks, description: 'One row per camera check (clean, litter_detected, view_blocked) with the importer CSV fields' },
     { href: '/analytics', label: 'Analytics', icon: BarChart3, description: 'Detection trends and distributions' },
-  ] },
-  { label: 'System', items: [
     { href: '/settings', label: 'Settings', icon: Settings, description: 'Detection, alerts, appearance, security' },
-  ] },
-  // Not in the sidebar, but the pages, routes and features remain (Ctrl+K palette and in-page links).
-  { label: 'Advanced', hidden: true, items: [
     { href: '/results', label: 'Results Dashboard', icon: FileBarChart, description: 'Four-screenshot video analyses: summary, CSV, monthly, history' },
     { href: '/live-cctv', label: 'Live CCTV', icon: Cctv, badge: 'online', description: 'Connect an authorized NVR/RTSP stream and detect litter live' },
     { href: '/cameras', label: 'Camera Integration', icon: Camera, badge: 'cameras', description: 'Stores, cameras and RTSP configuration' },
@@ -39,12 +40,12 @@ export const NAV: NavGroup[] = [
     { href: '/hard-examples', label: 'Hard Examples', icon: ScanSearch, badge: 'hardPending', description: 'Mined failure cases for retraining' },
     { href: '/labeling', label: 'Label mined detections', icon: Tags, description: 'Keyboard review of low-confidence mining (TP / FP types / missed boxes)' },
     { href: '/reports', label: 'Reports', icon: FileBarChart, description: 'Exports and evaluation reports' },
-    { href: '/system', label: 'System Health', icon: Activity, description: 'Services and resources' },
     { href: '/live', label: 'Live cameras', icon: Camera, description: 'Live camera wall (requires real cameras)' },
   ] },
 ]
 
-export const ALL_NAV = NAV.flatMap((g) => g.items.map((i) => ({ ...i, group: g.label })))
+// palette + page titles: only the pages this app serves
+export const ALL_NAV = NAV.filter((g) => !g.hidden).flatMap((g) => g.items.map((i) => ({ ...i, group: g.label })))
 
 const ALIASES: Record<string, string> = { '/upload': '/detect/image' }
 

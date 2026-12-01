@@ -209,8 +209,8 @@ def validate(rows: list[dict[str, Any]], allow_empty: bool = False) -> list[str]
             errs.append(f"{where}: storeKey {r['storeKey']!r} is not a valid store folder name")
         if not (r["cartId"] == "" or (isinstance(r["cartId"], int) and not isinstance(r["cartId"], bool))):
             errs.append(f"{where}: cartId {r['cartId']!r} is not numeric")
-        if bool(r["storeKey"]) != bool(r["storeName"]):
-            errs.append(f"{where}: storeKey and storeName must both be set or both be empty")
+        if r["storeName"] and not r["storeKey"]:    # a configured store may not have a known name yet (left empty)
+            errs.append(f"{where}: storeName is set but storeKey is empty")
         if not DATE_RE.match(str(r["date"])):
             errs.append(f"{where}: date {r['date']!r} is not a day start in India time")
         if (r["storeKey"], r["date"]) in seen:

@@ -5,13 +5,13 @@
 // listed as well as litter. The recording time is shown as recorded (+05:30); a row without a trustworthy recording
 // time says "time unknown" - a processing time is never shown in its place.
 import { useEffect, useState } from 'react'
-import { AlertTriangle, CameraOff, Clock, EyeOff, ListChecks, ShieldCheck } from 'lucide-react'
+import { AlertTriangle, Clock, EyeOff, ListChecks, ShieldCheck } from 'lucide-react'
 import { url } from '../../api/client'
 import { Api } from '../../api/endpoints'
 import type { ResultCheckRow, ResultChecksQuery } from '../../api/resultsTypes'
 import { useQuery } from '../../hooks/useQuery'
 import { className as cls, num } from '../../lib/format'
-import { bundleBadge, cameraText, checkStatusInfo, recordingTimeText } from '../../lib/results'
+import { cameraText, checkStatusInfo, recordingTimeText } from '../../lib/results'
 import { Badge, Field, Input, PageHeader, Panel, Select } from '../../components/ui/primitives'
 import { DataTable } from '../../components/ui/table'
 import { KpiCard } from '../../components/ui/kpi'
@@ -38,18 +38,17 @@ export default function ChecksPage() {
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title="Results"
-        description="One row per check of one camera (one screenshot of a four-screenshot analysis), with exactly the columns of the importer CSV. Clean and view-blocked checks are listed too. Times are recording times in India time (+05:30)."
+        description="One row per analysed picture: each of the four screenshots of a video analysis, and each analysed image. Clean and view-blocked checks are listed too. Times are recording / capture times in India time (+05:30)."
         actions={<ExportCsvButton document />} />
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-        <KpiCard label="Total checks" icon={ListChecks} tone="info" value={s ? num(s.total) : null} loading={!s} sub={s ? `${num(s.import_ready)} import-ready` : undefined} onClick={() => setF({ ...f, status: '' })} />
+        <KpiCard label="Total checks" icon={ListChecks} tone="info" value={s ? num(s.total) : null} loading={!s} sub="analysed pictures" onClick={() => setF({ ...f, status: '' })} />
         <KpiCard label="litter_detected" icon={AlertTriangle} tone="crit" value={s ? num(s.litter_detected) : null} loading={!s} sub="confirmed litter in the frame" onClick={() => pick('litter_detected')} />
         <KpiCard label="clean" icon={ShieldCheck} tone="ok" value={s ? num(s.clean) : null} loading={!s} sub="no confirmed litter" onClick={() => pick('clean')} />
         <KpiCard label="view_blocked" icon={EyeOff} tone="warn" value={s ? num(s.view_blocked) : null} loading={!s} sub="picture not usable" onClick={() => pick('view_blocked')} />
       </div>
-      {s && (s.time_unknown > 0 || s.no_camera > 0) && (
+      {s && s.time_unknown > 0 && (
         <div role="status" className="flex flex-col gap-1 rounded-lg border border-warn/40 bg-warn/10 px-4 py-2.5 text-[13px] text-fg">
-          {s.time_unknown > 0 && <span className="flex items-center gap-2"><Clock className="size-4 text-warn" aria-hidden />{num(s.time_unknown)} check(s) have no trustworthy recording time: shown as “time unknown”, left out of the importer CSV. Start the analysis with a recording start (or use an NVR file name) to fix this.</span>}
-          {s.no_camera > 0 && <span className="flex items-center gap-2"><CameraOff className="size-4 text-warn" aria-hidden />{num(s.no_camera)} check(s) have no camera assigned (camera “upload” or empty): left out of the importer CSV.</span>}
+          <span className="flex items-center gap-2"><Clock className="size-4 text-warn" aria-hidden />{num(s.time_unknown)} check(s) have no trustworthy recording time: shown as “time unknown”.</span>
         </div>
       )}
       <Panel noPad>
@@ -70,7 +69,7 @@ export default function ChecksPage() {
           <DataTable<ResultCheckRow> rows={res.data?.rows ?? []} rowKey={(r) => `${r.job_id}:${r.idx}`}
             serverPage={{ offset, limit: PAGE, total: res.data?.total ?? 0, onChange: setOffset }}
             toolbar={<span className="text-[12px] text-fg-3">{res.data ? `${num(res.data.total)} checks${(f.date_from || f.date_to) ? ' (checks without a recording time never match a date filter)' : ''}` : 'Loading…'}</span>}
-            empty={res.data ? <EmptyState icon={ListChecks} compact title="No checks match" body="Each screenshot of a finished four-screenshot analysis appears here as one check." /> : <div className="p-3"><div className="skeleton h-24 rounded-md" /></div>}
+            empty={res.data ? <EmptyState icon={ListChecks} compact title="No checks match" body="Each screenshot of a finished video analysis and each analysed image appears here as one check." /> : <div className="p-3"><div className="skeleton h-24 rounded-md" /></div>}
             columns={[
               { key: 'thumb', header: 'Image', cell: (r) => (
                 <a href={url(r.image_url)} target="_blank" rel="noreferrer" title="Open the annotated image">
@@ -96,15 +95,9 @@ export default function ChecksPage() {
               } },
               { key: 'remark', header: 'remark', cell: (r) => <span className="block max-w-[340px] truncate text-[12px] text-fg-2" title={r.remark}>{r.remark}</span> },
               { key: 'cart_id', header: 'cart_id', cell: (r) => r.cart_id ? <span className="font-mono">{r.cart_id}</span> : <span className="text-fg-3" title={r.store_flag ?? undefined}>—</span> },
-              { key: 'store_name', header: 'store_name', sortValue: (r) => r.store_name, cell: (r) => r.store_name || <span className="text-[12px] text-warn" title={r.store_flag ?? undefined}>{r.job_store_id ? `${r.job_store_id} (not in store config)` : 'no store'}</span> },
-              { key: 'bundle', header: 'Job / bundle', cell: (r) => {
-                const b = bundleBadge(r.bundle)
-                return <span className="flex flex-col gap-0.5 leading-tight">
-                  <span className="max-w-[150px] break-all font-mono text-[11px] text-fg-2">{r.job_id} · s{r.idx}</span>
-                  <span title={b.title}><Badge tone={b.tone}>{b.label}</Badge></span>
-                </span>
-              } },
-              { key: 'import', header: 'In importer CSV', hideable: true, cell: (r) => r.import_ready ? <Badge tone="ok">yes</Badge> : <span title={r.import_issue ?? undefined}><Badge tone="neutral">no</Badge></span> },
+              { key: 'store_key', header: 'store', sortValue: (r) => r.store_key ?? '', cell: (r) => r.store_key ? <span className="font-mono">{r.store_key}</span> : <span className="text-[12px] text-warn" title={r.store_flag ?? undefined}>no store</span> },
+              { key: 'store_name', header: 'store_name', sortValue: (r) => r.store_name, cell: (r) => r.store_name || <span className="text-fg-3" aria-label="empty">—</span> },
+              { key: 'job', header: 'Analysis', cell: (r) => <span className="block max-w-[170px] break-all font-mono text-[11px] text-fg-2">{r.job_id}</span> },
             ]} />
         )}
       </Panel>

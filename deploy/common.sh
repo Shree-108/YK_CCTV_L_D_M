@@ -184,13 +184,16 @@ PY
 
 ensure_roi_model() {   # monitored-region segmenter weights (models/roi_segmenter, ~105 MB, git-ignored)
   if [[ "$(app_env LDM_ROI)" == "off" ]]; then say "LDM_ROI=off - monitored-region model not needed"; return 0; fi
-  if (cd "$APP_DIR" && .venv/bin/python -m backend.services.roi_service check >/dev/null 2>&1); then
-    say "Monitored-region model present (models/roi_segmenter)"; return 0
-  fi
-  say "Monitored-region model missing: downloading it once (~105 MB, needs internet)"
-  (cd "$APP_DIR" && .venv/bin/python -m backend.services.roi_service fetch) \
-    || warn "Could not download the monitored-region model. Detection runs with roi.on_failure (full frame + a
-  visible warning) until it is installed:  cd $APP_DIR && .venv/bin/python -m backend.services.roi_service fetch"
+  local m  # B2: legacy app (settings.roi default); B4: the S3 analysis service (backend/service/roi.py)
+  for m in segformer-b2-finetuned-ade-512-512 segformer-b4-finetuned-ade-512-512; do
+    if (cd "$APP_DIR" && .venv/bin/python -m backend.services.roi_service check "$m" >/dev/null 2>&1); then
+      say "Pavement ROI model present (models/roi_segmenter/$m)"; continue
+    fi
+    say "Pavement ROI model $m missing: downloading it once (~105-250 MB, needs internet)"
+    (cd "$APP_DIR" && .venv/bin/python -m backend.services.roi_service fetch "$m") \
+      || warn "Could not download $m. Until it is installed the S3 service reports every screenshot NEEDS REVIEW
+  (legacy app: roi.on_failure):  cd $APP_DIR && .venv/bin/python -m backend.services.roi_service fetch $m"
+  done
 }
 
 build_frontend() {

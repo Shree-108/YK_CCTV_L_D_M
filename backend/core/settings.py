@@ -57,6 +57,33 @@ class FilterSettings(_M):
     max_aspect_ratio: float = Field(12.0, ge=1)
 
 
+class ValidationSettings(_M):
+    """Physical-object validation of kept boxes (backend/detection/object_validation.py): shadows, shadow boundaries
+    and recurring surface patterns are rejected; weak evidence keeps a box under review. Camera-independent.
+    OFF by default: on the development data it removed only part of the shadow-edge false positives and lost 3.7-6.1 %
+    of verified genuine litter (experiments/shadow_validation/REPORT.md) - not accepted for production yet."""
+    enabled: bool = False
+    remove_shading: bool = True                       # recurrence on log reflectance (shadow steps removed)
+    shading_kernel_scale: float = Field(2.5, ge=1, le=8)   # median kernel for the shading layer, in patch sizes
+    ncc_threshold: float = Field(0.70, gt=0, lt=1)    # NCC at which another place in the context "repeats" the patch
+    min_repeats: int = Field(2, ge=1, le=12)          # repeats needed to call the box a background pattern
+    context_scale: float = Field(4.0, ge=2, le=12)    # context radius in patch sizes
+    min_patch_px: float = Field(14.0, ge=4)           # tiny boxes are grown to this for a stable correlation
+    max_patch_px: float = Field(40.0, ge=8)           # larger patches are downscaled to this (cost bound)
+    self_exclusion: float = Field(0.75, gt=0, le=2)   # shifts of the patch itself that do not count as repeats
+    min_patch_std: float = Field(3.0, ge=0)           # grey-level std below which a patch is featureless
+    core_shrink: float = Field(0.2, ge=0, lt=0.5)
+    ring_scale: float = Field(1.0, gt=0, le=4)
+    ring_min_px: float = Field(8.0, ge=2)
+    chroma_z: float = Field(3.0, gt=0)                # robust z-score of a* / b* against the ring
+    chroma_floor: float = Field(1.5, gt=0)            # minimum chroma spread (LAB units, 8-bit) used for the z-score
+    colour_frac: float = Field(0.25, gt=0, le=1)      # share of distinct core pixels = colour evidence of an object
+    illum_step_ratio: float = Field(0.35, gt=0, lt=1)  # ring (L85-L15)/L85 above this = illumination step
+    light_pct: float = Field(0.2, ge=0, lt=25)        # ring reflectance range = [p, 100-p] percentiles
+    light_margin: float = Field(3.0, ge=0)            # reflectance units (log-L, 0-255) beyond that range
+    light_frac: float = Field(0.30, gt=0, le=1)       # share of core pixels outside = reflectance evidence of an object
+
+
 class TrackingSettings(_M):
     iou_match: float = Field(0.30, gt=0, lt=1)
     low_iou_match: float = Field(0.50, gt=0, lt=1)
@@ -148,6 +175,12 @@ class RoiSettings(_M):
     # --- segmentation (ADE20K semantic model in models/roi_segmenter/<model>, or an absolute path)
     model: str = "segformer-b2-finetuned-ade-512-512"
     ground_classes: list[str] = ["road", "sidewalk", "path", "earth"]   # outdoor ground only - never "floor"
+    # seeded growth: pixels of these classes count as ground ONLY inside a component anchored by outdoor ground
+    # (>= grow_min_seed_frac of it is ground_classes). Night / low-light paving is often labelled "floor"; a shop
+    # interior floor has no outdoor ground in it and never qualifies. Empty = off (live / legacy app).
+    grow_classes: list[str] = []
+    grow_min_seed_frac: float = Field(0.10, ge=0, le=1)
+    grow_max_dist_frac: float = Field(0.0, ge=0, le=1)     # > 0: grow only this far (x frame width) from seeds
     work_width: int = Field(640, ge=256, le=2048)          # frame width fed to the segmenter
     ground_prob_threshold: float = Field(0.30, gt=0, lt=1)  # P(ground classes) per pixel
     vote_frames: int = Field(40, ge=1, le=120)             # streams/videos: frames voted per pixel ...
@@ -173,6 +206,21 @@ class RoiSettings(_M):
     image_size: int = Field(1280, ge=320, le=4096)         # detector imgsz on the ROI crop (>= inference.image_size)
     tiling: Literal["auto", "on", "off"] = "on"            # tiled inference on the ROI crop (video: video.tiling)
     min_mask_overlap: float = Field(0.5, ge=0, le=1)       # share of a box that must lie inside the ROI mask
+    # "crop": masked crop + uniform gate (live / legacy app). "filter": the detector sees the UNCHANGED full frame
+    # (same pixels, imgsz, tiling as without ROI) and only its boxes are validated against the region afterwards -
+    # the S3 analysis service (backend/service) uses this, so in-region recall equals full-frame recall.
+    detection_mode: Literal["crop", "filter"] = "crop"
+    # "filter" mode, object-level validation: a box counts as on the pavement when its ground-contact point (bottom
+    # centre) lies in the region grown by boundary_tolerance_frac x frame width AND >= min_contact_overlap of the box
+    # is inside, OR >= min_mask_overlap of the box is inside. Boxes that only partly cross the edge are kept.
+    boundary_tolerance_frac: float = Field(0.01, ge=0, le=0.1)
+    min_contact_overlap: float = Field(0.25, ge=0, le=1)
+    # "filter" mode, reliability: an automatic region below this confidence (or outside the area bounds) is
+    # unreliable -> the screenshot is reported for review (view_blocked), never as clean
+    min_reliable_confidence: float = Field(0.30, ge=0, le=1)
+    # a screenshot whose region is covered by people / vehicles above this share is not observable (view_blocked
+    # unless litter is confirmed in the visible part)
+    max_obstructed_frac: float = Field(0.60, gt=0, le=1)
     # --- uniform gate + colour candidates (Lab, inside the ROI)
     gate_enabled: bool = True
     gate_width: int = Field(1280, ge=320, le=4096)         # analysis width
@@ -191,11 +239,13 @@ class RoiSettings(_M):
     exclude_people: bool = True                            # drop candidates on people / vehicles (COCO YOLO)
     people_model: str = "models/pretrained/yolo11s.pt"
     static_confirm_sec: float = Field(10.0, gt=0)          # video: a candidate static this long is CONFIRMED
-    # --- drawing (annotated images): outline max(4 px, outline_frac x width), fill_alpha translucent fill
+    # --- drawing (annotated images, AFTER inference): royal-blue outline max(4 px, outline_frac x width), light-blue
+    # fill_alpha translucent fill inside, outside_alpha grey wash over the excluded (unmonitored) area
     draw_overlay: bool = True
     outline_frac: float = Field(0.004, ge=0, le=0.05)
     outline_min_px: int = Field(4, ge=1, le=50)
-    fill_alpha: float = Field(0.20, ge=0, le=1)
+    fill_alpha: float = Field(0.12, ge=0, le=1)
+    outside_alpha: float = Field(0.65, ge=0, le=0.9)
 
     @model_validator(mode="after")
     def _areas(self) -> "RoiSettings":
@@ -212,6 +262,7 @@ class DetectionSettings(_M):
     inference: InferenceSettings = InferenceSettings()
     tiling: TileSettings = TileSettings()
     filters: FilterSettings = FilterSettings()
+    validation: ValidationSettings = ValidationSettings()
     tracking: TrackingSettings = TrackingSettings()
     severity: SeveritySettings = SeveritySettings()
     alerts: AlertSettings = AlertSettings()

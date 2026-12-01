@@ -29,27 +29,28 @@ export function RegionToggle({ className }: { className?: string }) {
   return (
     <label className={cx('inline-flex cursor-pointer select-none items-center gap-1.5 text-[12px] text-fg-2', className)}>
       <input type="checkbox" checked={on} onChange={(e) => setShowRegion(e.target.checked)} />
-      <span className="inline-block size-2.5 rounded-sm" style={{ background: 'rgb(135 206 250)' }} aria-hidden />
+      <span className="inline-block size-2.5 rounded-sm" style={{ background: REGION_FILL, outline: `2px solid ${REGION_COLOR}` }} aria-hidden />
       Show monitored region
     </label>
   )
 }
 
-/** The region polygons (with holes) + "Monitored region" label, in a width x height pixel space. */
+/** The region polygons (with holes) + "Monitored pavement (ROI)" label, in a width x height pixel space.
+ *  Same look as the backend's annotated images (roi_service.draw_roi): royal-blue outline, subtle light-blue fill. */
 function RegionShapes({ regions, width, height, needsReview }: { regions?: OverlayRegion[]; width: number; height: number; needsReview?: boolean }) {
   if (!regions?.length || !width || !height) return null
   const fs = Math.max(12, Math.round(width / 55))                    // label scaled to the image width
   const lx = regions[0].points.reduce((m, p) => Math.min(m, p[0]), 1) * width + fs * 0.5
   const ly = regions[0].points.reduce((m, p) => Math.min(m, p[1]), 1) * height + fs * 1.4
-  const label = `Monitored region${needsReview ? ' (needs review)' : ''}`
+  const label = `Monitored pavement (ROI)${needsReview ? ' (needs review)' : ''}`
   return (
     <g>
       {regions.map((r, i) => {
         const path = [r.points, ...(r.holes ?? [])].map((ring) => 'M' + ring.map(([x, y]) => `${x * width} ${y * height}`).join('L') + 'Z').join(' ')
-        return <path key={`roi${i}`} d={path} fillRule="evenodd" fill={REGION_COLOR} fillOpacity={0.2} stroke={REGION_COLOR} strokeWidth={3} strokeLinejoin="round" vectorEffect="non-scaling-stroke"><title>Monitored region</title></path>
+        return <path key={`roi${i}`} d={path} fillRule="evenodd" fill={REGION_FILL} fillOpacity={0.18} stroke={REGION_COLOR} strokeWidth={3} strokeLinejoin="round" vectorEffect="non-scaling-stroke"><title>Monitored pavement (ROI)</title></path>
       })}
       <rect x={lx - fs * 0.3} y={ly - fs * 1.05} width={label.length * fs * 0.56 + fs * 0.6} height={fs * 1.45} rx={fs * 0.2} fill={REGION_COLOR} />
-      <text x={lx} y={ly} fontSize={fs} fill="#14202b" fontWeight={600}>{label}</text>
+      <text x={lx} y={ly} fontSize={fs} fill="#ffffff" fontWeight={600}>{label}</text>
     </g>
   )
 }
@@ -89,9 +90,11 @@ export const STATUS_COLOR: Record<string, string> = {
  * Image + SVG overlay in the image's own pixel space (viewBox), so boxes stay
  * aligned at any display size. Labels avoid overlapping by stacking.
  */
-/** Monitored region (automatic pavement ROI): normalised polygons with holes, drawn light blue (RGB 135,206,250). */
+/** Monitored region (automatic pavement ROI): normalised polygons with holes, royal-blue outline (RGB 30,64,175) and a
+ *  light-blue (RGB 173,216,230) fill - the colours of the annotated screenshots. */
 export type OverlayRegion = { points: [number, number][]; holes?: [number, number][][] }
-export const REGION_COLOR = 'rgb(135 206 250)'
+export const REGION_COLOR = 'rgb(30 64 175)'
+export const REGION_FILL = 'rgb(173 216 230)'
 
 export function ImageOverlay({ src, width, height, boxes = [], showLabels = true, className, children, fit = 'contain', onImageClick, alt, regions }: {
   regions?: OverlayRegion[]

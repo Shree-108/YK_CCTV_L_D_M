@@ -1,0 +1,241 @@
+[
+ {
+  "id": "19163458_163015",
+  "video": "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\media\\87dfeabb44a04fd3.mp4",
+  "split": "dev",
+  "conditions": [
+   "outdoor",
+   "daylight",
+   "hard_shadows",
+   "human_shadow",
+   "tree_shadow",
+   "interlocking_pavers",
+   "wet_patches",
+   "litter"
+  ],
+  "screenshots": [
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261201_111145_f76137\\frames\\20261119_20261119163013_20261119163458_1_s1_f0000563_t000028596.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261201_111145_f76137\\frames\\20261119_20261119163013_20261119163458_1_s2_f0001969_t000139284.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261201_111145_f76137\\frames\\20261119_20261119163013_20261119163458_1_s3_f0003657_t000304321.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261201_111145_f76137\\frames\\20261119_20261119163013_20261119163458_1_s4_f0005063_t000416062.jpg"
+  ],
+  "fractions": [
+   0.22,
+   0.5,
+   0.78,
+   0.97
+  ]
+ },
+ {
+  "id": "10102517_102031",
+  "video": "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\media\\6a5122fd86cf4811.mp4",
+  "split": "dev",
+  "conditions": [
+   "outdoor",
+   "daylight",
+   "pavement",
+   "awning_shadow"
+  ],
+  "screenshots": [
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261130_224053_60e79d\\frames\\20261110_20261110102031_20261110102517_1_s1_f0000570_t000028799.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261130_224053_60e79d\\frames\\20261110_20261110102031_20261110102517_1_s2_f0001993_t000140296.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261130_224053_60e79d\\frames\\20261110_20261110102031_20261110102517_1_s3_f0003702_t000305996.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261130_224053_60e79d\\frames\\20261110_20261110102031_20261110102517_1_s4_f0005126_t000417246.jpg"
+  ]
+ },
+ {
+  "id": "5620e79976ec4ef1",
+  "video": "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\media\\ba0a2a04c8384f3c.mp4",
+  "split": "test",
+  "conditions": [
+   "outdoor",
+   "daylight",
+   "hard_shadows",
+   "human_shadow",
+   "interlocking_pavers",
+   "same_camera_as_dev"
+  ],
+  "screenshots": [
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261130_152955_5527ec\\frames\\5620e79976ec4ef1_s1_f0000563_t000028596.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261130_152955_5527ec\\frames\\5620e79976ec4ef1_s2_f0001969_t000139284.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261130_152955_5527ec\\frames\\5620e79976ec4ef1_s3_f0003657_t000304321.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261130_152955_5527ec\\frames\\5620e79976ec4ef1_s4_f0005063_t000416062.jpg"
+  ]
+ },
+ {
+  "id": "10230852_230402",
+  "video": "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\media\\6f3528b03a19421c.mp4",
+  "split": "test",
+  "conditions": [
+   "outdoor",
+   "night",
+   "artificial_light",
+   "pavers"
+  ],
+  "screenshots": [
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261201_002530_d73d0a\\frames\\20261110_20261110230405_20261110230852_2_s1_f0000431_t000028933.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261201_002530_d73d0a\\frames\\20261110_20261110230405_20261110230852_2_s2_f0001509_t000140799.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261201_002530_d73d0a\\frames\\20261110_20261110230405_20261110230852_2_s3_f0002802_t000306998.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261201_002530_d73d0a\\frames\\20261110_20261110230405_20261110230852_2_s4_f0003880_t000418864.jpg"
+  ]
+ },
+ {
+  "id": "10231433_230940",
+  "video": "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\media\\3c244147958847fe.mp4",
+  "split": "test",
+  "conditions": [
+   "outdoor",
+   "night",
+   "artificial_light",
+   "pavers"
+  ],
+  "screenshots": [
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261130_212041_d79c22\\frames\\20261110_20261110230941_20261110231433_2_s1_f0000437_t000029334.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261130_212041_d79c22\\frames\\20261110_20261110230941_20261110231433_2_s2_f0001530_t000142199.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261130_212041_d79c22\\frames\\20261110_20261110230941_20261110231433_2_s3_f0002840_t000309532.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261130_212041_d79c22\\frames\\20261110_20261110230941_20261110231433_2_s4_f0003933_t000422398.jpg"
+  ]
+ },
+ {
+  "id": "10232408_231922",
+  "video": "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\media\\d87619acaa2745b5.mp4",
+  "split": "test",
+  "conditions": [
+   "outdoor",
+   "night",
+   "artificial_light",
+   "pavers"
+  ],
+  "screenshots": [
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261130_224129_fed382\\frames\\20261110_20261110231921_20261110232408_2_s1_f0000431_t000028933.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261130_224129_fed382\\frames\\20261110_20261110231921_20261110232408_2_s2_f0001507_t000140666.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261130_224129_fed382\\frames\\20261110_20261110231921_20261110232408_2_s3_f0002800_t000306865.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261130_224129_fed382\\frames\\20261110_20261110231921_20261110232408_2_s4_f0003876_t000418598.jpg"
+  ]
+ },
+ {
+  "id": "29182855_182616",
+  "video": "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\media\\052275a3d7c14715.mp4",
+  "split": "test",
+  "conditions": [
+   "indoor",
+   "counter",
+   "printed_packaging"
+  ],
+  "screenshots": [
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261201_004014_ce0233\\frames\\20261029_20261029182616_20261029182855_1_s1_f0000318_t000015898.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261201_004014_ce0233\\frames\\20261029_20261029182616_20261029182855_1_s2_f0001113_t000055691.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261201_004014_ce0233\\frames\\20261029_20261029182616_20261029182855_1_s3_f0002067_t000143535.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261201_004014_ce0233\\frames\\20261029_20261029182616_20261029182855_1_s4_f0002862_t000223478.jpg"
+  ]
+ },
+ {
+  "id": "29183120_183009",
+  "video": "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\media\\556849fa717343cb.mp4",
+  "split": "test",
+  "conditions": [
+   "indoor",
+   "counter",
+   "printed_packaging"
+  ],
+  "screenshots": [
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261201_004307_1a8e8d\\frames\\20261029_20261029183009_20261029183120_1_s1_f0000142_t000007100.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261201_004307_1a8e8d\\frames\\20261029_20261029183009_20261029183120_1_s2_f0000498_t000025100.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261201_004307_1a8e8d\\frames\\20261029_20261029183009_20261029183120_1_s3_f0000926_t000046550.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261201_004307_1a8e8d\\frames\\20261029_20261029183009_20261029183120_1_s4_f0001282_t000104450.jpg"
+  ]
+ },
+ {
+  "id": "02113833_113825",
+  "video": "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\media\\9822761d12ab4590.mp4",
+  "split": "test",
+  "conditions": [
+   "indoor",
+   "counter",
+   "printed_packaging"
+  ],
+  "screenshots": [
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261124_223128_64d055\\frames\\20261102_20261102113823_20261102113833_1_s1_f0000020_t000001000.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261124_223128_64d055\\frames\\20261102_20261102113823_20261102113833_1_s2_f0000070_t000003500.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261124_223128_64d055\\frames\\20261102_20261102113823_20261102113833_1_s3_f0000129_t000006550.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261124_223128_64d055\\frames\\20261102_20261102113823_20261102113833_1_s4_f0000179_t000009100.jpg"
+  ]
+ },
+ {
+  "id": "02180509_180405",
+  "video": "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\media\\ab45aec6d3554ac5.mp4",
+  "split": "test",
+  "conditions": [
+   "corrupted_video",
+   "compression_artifacts"
+  ],
+  "screenshots": [
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261130_220624_3d1271\\frames\\20261102_20261102180402_20261102180509_1_s2_f0000078_t000016000.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261130_220624_3d1271\\frames\\20261102_20261102180402_20261102180509_1_s3_f0000170_t000036000.jpg"
+  ]
+ },
+ {
+  "id": "04222440_195309",
+  "video": "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\media\\afe414c0221e4893.mp4",
+  "split": "test",
+  "conditions": [
+   "indoor_outdoor",
+   "night",
+   "counter",
+   "pavement"
+  ],
+  "screenshots": [
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261201_004110_d18165\\frames\\20261104_20261104222309_20261104222440_1_s1_f0000183_t000009149.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261201_004110_d18165\\frames\\20261104_20261104222309_20261104222440_1_s2_f0000639_t000032095.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261201_004110_d18165\\frames\\20261104_20261104222309_20261104222440_1_s3_f0001188_t000059541.jpg",
+   "C:\\SHREE\\YATRIKART\\PROJECTS\\YK_CCTV_L_D_M_main\\YK_CCTV_L_D_M\\storage\\sampled\\sv_20261201_004110_d18165\\frames\\20261104_20261104222309_20261104222440_1_s4_f0001644_t000122338.jpg"
+  ]
+ },
+ {
+  "id": "poc_litter",
+  "video": "C:\\SHREE\\Screen Captures\\cctv_litter_poc_3min_h264.mp4",
+  "split": "unseen",
+  "conditions": [
+   "outdoor",
+   "daylight",
+   "pavers",
+   "litter",
+   "low_res",
+   "unseen_camera"
+  ],
+  "fractions": [
+   0.05,
+   0.18,
+   0.31,
+   0.44,
+   0.57,
+   0.7,
+   0.83,
+   0.96
+  ]
+ },
+ {
+  "id": "footfall",
+  "video": "C:\\SHREE\\Screen Captures\\footfall_3min_selected (1).mp4",
+  "split": "unseen",
+  "conditions": [
+   "outdoor",
+   "daylight",
+   "pavers",
+   "people",
+   "moving_shadows",
+   "low_res",
+   "unseen_camera"
+  ],
+  "fractions": [
+   0.05,
+   0.18,
+   0.31,
+   0.44,
+   0.57,
+   0.7,
+   0.83,
+   0.96
+  ]
+ }
+]

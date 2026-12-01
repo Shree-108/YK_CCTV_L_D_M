@@ -1,7 +1,7 @@
 import { Suspense } from 'react'
-import Feature from '@/frontend/features/detection/ImageDetectionPage'
+import Feature from '@/frontend/features/sampled/ImageAnalysis'
 
-export const metadata = { title: 'Image Detection' }
+export const metadata = { title: 'Image Analysis' }
 
 export default function Page() {
   return (

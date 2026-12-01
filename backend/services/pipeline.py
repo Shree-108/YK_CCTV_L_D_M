@@ -6,7 +6,8 @@ FRAME -> YOLO on the FULL frame (optional overlapping tiles for small objects) -
 
 Monitored region (owner brief 2026-11-24, backend/services/roi_service.py): when a caller passes an ROI context,
 detection runs only inside the automatic pavement region (uniform gate, masked crop, bottom-centre + overlap rule).
-Without one (``roi=None``) the frame is processed whole, exactly as before. Inside the region every detection above
+With ``roi.detection_mode`` "filter" (the S3 analysis service, detect_image only) the detector sees the unchanged full
+frame and boxes off the pavement are rejected afterwards (reason outside_roi). Without one (``roi=None``) the frame is processed whole, exactly as before. Inside the region every detection above
 ``confidence.weak_threshold`` is kept, tagged with a status and shown.
 
 Terms used in results (backend/services/litter_reports.py):
@@ -34,10 +35,11 @@ from backend.core.settings import DetectionSettings
 from backend.database.db import Database, utcnow
 from backend.detection.engine import YoloEngine
 from backend.detection.filters import apply_filters, confirm_single_image
+from backend.detection.object_validation import validate_detections
 from backend.detection.types import CANDIDATE, CONFIRMED, REJECTED, WEAK, Detection, InferenceInfo
 from backend.services.litter_reports import DETECTED, TRACKED, detection_status, iso, local_now
-from backend.services.roi_service import (NO_LITTER_MSG, RoiContext, StaticCandidates, resolve_candidates,
-                                          roi_detect)
+from backend.services.roi_service import (NO_LITTER_MSG, RoiContext, StaticCandidates, exclude_outside_roi,
+                                          resolve_candidates, roi_detect)
 from backend.services.visualization import annotate, annotate_litter
 from backend.tracking.tracker import LitterTracker
 
@@ -176,6 +178,8 @@ class StreamPipeline:
             dets, info, reused, block = self._raw_detect(frame, s, video_time, force_tiling, allow_reuse)
         self.frames_reused += int(reused)
         apply_filters(dets, frame.shape, s)
+        # shadows / shadow boundaries / recurring surface patterns never reach the tracker as litter hits
+        validate_detections(frame, dets, s)
         if block is not None:
             # colour candidates: confirmed by a strong detector box in this frame, or by staying static
             resolve_candidates(block, confirming_boxes(dets, s))
@@ -314,12 +318,21 @@ def detect_image(engine: YoloEngine, image: np.ndarray, settings: DetectionSetti
     dets, info, block = roi_detect(engine, image, settings, roi)
     apply_filters(dets, image.shape, settings)
     confirm_single_image(dets, settings)
+    # physical-object validation BEFORE anything is annotated, counted, alerted on or stored: shadow / surface-pattern
+    # boxes become rejected (with the reason), weakly supported confirmed boxes stay under review
+    t_val = time.perf_counter()
+    checked = validate_detections(image, dets, settings)
+    validation_ms = (time.perf_counter() - t_val) * 1000
+    # roi.detection_mode "filter": boxes off the monitored pavement -> rejected (outside_roi), never counted
+    exclude_outside_roi(dets, roi, image.shape, settings.roi, block)
     resolve_candidates(block, [d.bbox for d in dets if d.status == CONFIRMED])
     # give each individual object an index so the UI/alerts can reference it
     for i, d in enumerate(sorted(dets, key=lambda d: -d.confidence), start=1):
         d.track_id = i
-    annotated = annotate_litter(image, dets, header, roi=block if settings.roi.draw_overlay else None,
-                                roi_text=block)
+    r = settings.roi
+    annotated = annotate_litter(image, dets, header, roi=block if r.draw_overlay else None, roi_text=block,
+                                roi_style={"outline_frac": r.outline_frac, "outline_min_px": r.outline_min_px,
+                                           "fill_alpha": r.fill_alpha, "outside_alpha": r.outside_alpha})
     alerts_out: list[dict[str, Any]] = []
     linked: dict[int, int] = {}                        # object index -> alert it was counted on (incl. merges)
     if db is not None:
@@ -364,6 +377,11 @@ def detect_image(engine: YoloEngine, image: np.ndarray, settings: DetectionSetti
         "linked_alerts": linked,
         "inference_ms": round(info.inference_ms, 1),
         "tiled": info.tiled, "tiles": info.tiles,
+        "validation": {"enabled": settings.validation.enabled, "checked": len(checked),
+                       "rejected": dict(Counter(c["reason"] for c in checked if c["status_after"] == REJECTED)),
+                       "downgraded": sum(1 for c in checked if c["status_before"] == CONFIRMED
+                                         and c["status_after"] == CANDIDATE),
+                       "ms": round(validation_ms, 1)},
         "image_size": [int(image.shape[1]), int(image.shape[0])],
         "model_version": engine.version,
         **({"roi": block} if block is not None else {}),     # no key at all when ROI is off

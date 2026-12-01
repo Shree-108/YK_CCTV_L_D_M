@@ -400,10 +400,15 @@ def test_overlay_colour_label_and_toggle(tmp_path):
     res = detect_image(FakeEngine([]), img, settings(), roi=ctx)
     out = res["annotated"]
     ring = np.all(np.abs(out.astype(int) - np.array(rs.ROI_BGR)) <= 2, axis=2)
-    assert ring.sum() > 200                                    # outline + label in light blue (RGB 135,206,250)
-    inside = cv2.erode(ctx.mask(img.shape).astype(np.uint8), np.ones((15, 15), np.uint8)).astype(bool) & ~ring
+    assert ring.sum() > 200                                    # outline + label in dark royal blue (RGB 30,64,175)
+    m = ctx.mask(img.shape).astype(np.uint8)
+    inside = cv2.erode(m, np.ones((15, 15), np.uint8)).astype(bool) & ~ring
     diff = out[inside].astype(float).mean(0) - img[inside].astype(float).mean(0)
-    assert np.allclose(diff, 0.20 * (np.array(rs.ROI_BGR) - img[inside].astype(float).mean(0)), atol=3)
+    assert np.allclose(diff, 0.12 * (np.array(rs.ROI_FILL_BGR) - img[inside].astype(float).mean(0)), atol=3)
+    # outside the region: washed towards grey (excluded / unmonitored), never left as the plain frame
+    far = ~cv2.dilate(m, np.ones((31, 31), np.uint8)).astype(bool)
+    o, i = out[far].astype(float), img[far].astype(float)
+    assert np.abs(o - i).mean() > 3 and (o.std(axis=1).mean() < i.std(axis=1).mean() or i.std(axis=1).mean() < 1)
     off = detect_image(FakeEngine([]), img, settings(draw_overlay=False), roi=ctx)["annotated"]
     assert np.all(np.abs(off.astype(int) - np.array(rs.ROI_BGR)) <= 2, axis=2).sum() < ring.sum() / 4
     assert rs.NO_LITTER_MSG in " ".join(rs.banner_lines(res["roi"]))
