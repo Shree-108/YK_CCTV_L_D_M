@@ -1,12 +1,23 @@
 """The database-free LDM backend: upload an image or a video + its date -> existing analysis -> S3. No SQLite, no
 files kept.
 
-Serves the UI's Image Analysis, Video Analysis (quick check) and Results (/checks) pages, plus the plain API:
+Serves the UI's Dashboard, Image Analysis, Video Analysis (quick check), Results (/checks) and Alerts pages, plus the
+plain API:
 
-    POST /api/images                    multipart image + capture_date (+ store_id, camera_id) -> one-screenshot job
+    POST /api/images                    multipart image (+ capture_date, store_id, camera_id) -> one-screenshot job
+    POST /api/sampled/media             multipart video (+ recording_start, store_id, camera_id) -> four-screenshot job
+    (UI uploads send only the file: store = config default_store, date = analysis date assigned at upload, IST)
     POST /api/v1/analyze                multipart video + recording_date (+ store_id, camera_id) -> waits, returns S3 keys
     GET  /api/v1/health                 model + ROI + S3 target + default store (deployment check; not shown in the UI)
     GET  /api/v1/reports/complete.csv   YYYY_MM_DD_complete.csv (export day, IST) from S3
+    GET  /api/dashboard, /api/alerts    statistics / litter alerts from validated results (filters: store, camera, dates)
+    GET  /api/results/document.csv      six-column report (store_id, camera_id, timestamp, litter_class,
+                                        confidence_score, detection_status) of every stored analysis
+    GET  /api/detect/video/{id}/report?format=csv   the same report for one analysis (also report.csv in its folder)
+    PUT  /api/cameras/{camera_id}/roi   one-time pavement calibration of a camera (polygons on an analysed screenshot)
+
+Screenshot outcomes: LITTER_DETECTED / NO_LITTER_DETECTED; a screenshot that cannot be analysed (corrupted frame, no
+monitored pavement determined) is an ERROR, reported separately and never as clean.
 
 Persistence (backend/service/documents.py): per analysis
 ``{MM-YYYY}/{DD-MM-YYYY}/{storeKey}/output_data/{analysis_id}/screenshot_0N.jpg`` (annotated: pavement ROI + validated
@@ -46,6 +57,8 @@ VIDEO_EXT = [".avi", ".m4v", ".mkv", ".mov", ".mp4", ".webm"]
 IMAGE_EXT = [".bmp", ".jpeg", ".jpg", ".png", ".webp"]
 STARTED = time.time()
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
+ANALYSIS_DATE_SOURCE = "analysis date"          # = backend/service/analysis.ANALYSIS_DATE_SOURCE
+NOT_RECORDING_TIME = "NOT a recording timestamp"  # in the remark of analysis-date entries
 
 
 def _load_env() -> None:
@@ -75,12 +88,15 @@ class Service:
         from backend.services import garbage_export as ge
 
         from backend.service.roi import SERVICE_ROI, roi_disabled
+        from backend.service.validation import SERVICE_CONFIDENCE, Rules
         from backend.services.roi_service import RoiStore
-        # monitored pavement ROI (backend/service/roi.py): service defaults, LDM_SETTINGS_JSON overrides them
-        self.settings = merged_settings({"roi": SERVICE_ROI},
+        # monitored pavement ROI (backend/service/roi.py) + validation floor: service defaults, LDM_SETTINGS_JSON
+        # overrides them
+        self.settings = merged_settings({"roi": SERVICE_ROI, "confidence": SERVICE_CONFIDENCE},
                                         json.loads(os.getenv("LDM_SETTINGS_JSON", "{}") or "{}"))
+        self.rules = Rules.from_env()                   # backend/service/validation.py
         self.roi_on = not roi_disabled() and self.settings.roi.enabled
-        # operator-drawn regions only (read, never written): config/camera_roi.json
+        # operator-calibrated pavement polygons per camera: config/camera_roi.json (written by /api/cameras/.../roi)
         self.roi_store = RoiStore(Path(os.getenv("LDM_ROI_STORE", str(ROOT / "config/camera_roi.json"))))
         self.roi_error: Optional[str] = None
         self.roi_loaded = False
@@ -112,7 +128,7 @@ class Service:
             self.roi_loaded = True
         except Exception as exc:  # noqa: BLE001
             self.roi_error = f"{type(exc).__name__}: {exc}"
-            log.error("pavement ROI model not available: %s - every screenshot will need review", exc)
+            log.error("pavement ROI model not available: %s - screenshots without a calibrated camera ROI are reported as errors", exc)
 
     def s3(self) -> Any:
         if self._s3 is None:
@@ -128,8 +144,11 @@ class Service:
     # ---------------------------------------------------------------- analysis worker
     def submit(self, path: Path, tmp: Path, name: str, sha: str, recording: str, store_id: Optional[str],
                camera_id: Optional[str], kind: str = "video") -> dict[str, Any]:
-        from backend.service.documents import input_ref
+        from backend.service.documents import input_ref, today
         ref = input_ref(name, sha)
+        # the analysis date (Asia/Kolkata) is assigned when the upload is received: it names the S3 day folder and the
+        # complete CSV, and is the capturedAt fallback when no recording time exists (marked, never a recording time)
+        analysis_date = today().isoformat()
         with self.lock:
             cur = self.jobs.get(ref)
             if cur and cur["state"] in ("queued", "running"):
@@ -137,7 +156,8 @@ class Service:
                 return {**cur, "duplicate_of_active": True}
             job = {"id": ref, "mode": "auto", "kind": kind, "state": "queued", "stage": "received",
                    "created_at": _now(), "video_name": name, "store_id": store_id, "camera_id": camera_id,
-                   "recording": recording, "media": None, "error": None, "frames": [], "entries": [], "s3": None,
+                   "recording": recording, "analysis_date": analysis_date, "media": None, "error": None,
+                   "frames": [], "entries": [], "s3": None,
                    "analysis_id": None, "_path": str(path), "_tmp": str(tmp), "_sha": sha}
             self.jobs[ref] = job
         self.q.put(ref)
@@ -154,6 +174,7 @@ class Service:
     def _run(self, ref: str) -> None:
         from backend.sampling import media as media_mod
         from backend.service.analysis import AnalysisError, analyse_image, analyse_video
+        from backend.service import report as rp
         from backend.service.documents import DocumentError, analysis_ref, fingerprint, persist_analysis
         job = self.jobs[ref]
         tmp = Path(job["_tmp"])
@@ -164,11 +185,13 @@ class Service:
                 return
             job.update(state="running", stage="analysing", started_at=_now())
             path = Path(job["_path"])
+            day = dt.date.fromisoformat(job["analysis_date"])
             if job.get("kind") == "image":
                 a = analyse_image(path, job["video_name"], job["recording"], engine=self.engine,
                                   settings=self.settings, export_settings=self.export_settings,
                                   store_id=job["store_id"], camera_id=job["camera_id"],
-                                  allowed_classes=self.classes, roi_store=self.roi_store)
+                                  allowed_classes=self.classes, roi_store=self.roi_store, analysis_date=day,
+                                  rules=self.rules)
             else:
                 try:
                     meta, _ = media_mod.probe(path, job["video_name"])
@@ -178,7 +201,8 @@ class Service:
                 a = analyse_video(path, job["video_name"], job["recording"], engine=self.engine,
                                   settings=self.settings, export_settings=self.export_settings, workdir=tmp,
                                   store_id=job["store_id"], camera_id=job["camera_id"],
-                                  allowed_classes=self.classes, roi_store=self.roi_store)
+                                  allowed_classes=self.classes, roi_store=self.roi_store, analysis_date=day,
+                                  rules=self.rules)
             if not a.entries:
                 raise AnalysisError(f"No screenshot of this {job.get('kind', 'video')} could be analysed; "
                                     "nothing was stored.")
@@ -188,17 +212,23 @@ class Service:
             aid = analysis_ref(ref, fingerprint(entries=a.entries, store=(a.store_key, a.cart_id, a.store_name),
                                                 screenshots=a.images, originals=a.originals, roi=roi))
             job.update(stage="generating_csv", entries=a.entries, store=_store(a), time_source=a.time_source,
-                       roi=a.roi, timings_ms=a.timings_ms, analysis_id=aid, store_id=a.store_key or job["store_id"])
-            job["frames"] = [_frame(aid, s, a.images.get(s["idx"]), s["idx"] in a.originals) for s in a.screenshots]
+                       roi=a.roi, timings_ms=a.timings_ms, analysis_id=aid, store_id=a.store_key or job["store_id"],
+                       camera_id=a.camera_id or job["camera_id"])
+            dated_only = (a.time_source or "").startswith(ANALYSIS_DATE_SOURCE)   # no recording time is known
+            job["frames"] = [_frame(aid, {**s, "captured_at": None} if dated_only else s, s["idx"] in a.images,
+                                    s["idx"] in a.originals) for s in a.screenshots]
             for idx, jpg in a.images.items():
                 self.images[(aid, idx)] = jpg
             for idx, jpg in a.originals.items():
                 self.images[(aid, -idx)] = jpg                  # originals under negative indexes
             with self.lock:
                 self.jobs[aid] = job                            # the job also answers to its analysis id
+            # the standard six-column report of this analysis (backend/service/report.py), from the same entries
+            report_csv = rp.to_csv(rp.entries_report_rows(a.entries, a.store_key))
             res = persist_analysis(self.s3(), self.target, ref=aid, store_key=a.store_key, cart_id=a.cart_id,
                                    store_name=a.store_name, entries=a.entries, source=a.source,
-                                   screenshots=a.images, analysed_at=a.analysed_at, originals=a.originals, roi=roi)
+                                   screenshots=a.images, analysed_at=a.analysed_at, originals=a.originals, roi=roi,
+                                   day=day, report_csv=report_csv)
             job.update(state="done", stage="completed", finished_at=_now(), s3=res,
                        duration_sec=round(time.perf_counter() - t0, 1))
             comp = res["complete"]
@@ -255,6 +285,15 @@ class Service:
                 return out
             token = r.get("NextContinuationToken")
 
+    def records(self) -> list[dict[str, Any]]:
+        """Screenshot records of every stored analysis (latest analysis per input): the single source of the
+        Results page, the CSV report, the dashboard and the alerts (backend/service/report.py)."""
+        from backend.service import report as rp
+        try:
+            return rp.latest_records(self.individual())
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(503, f"Reading results from S3 failed ({type(exc).__name__}).") from None
+
     def job(self, ref: str) -> Optional[dict[str, Any]]:
         """A job of this process, else rebuilt from S3 (after a restart): ``ref`` = an analysis id (its folder) or
         an input id (then the latest analysis of that input)."""
@@ -269,8 +308,17 @@ class Service:
         folder = key.rsplit("/", 1)[0] + "/"
         roi = self._roi_json(folder)
         image = bool(entries) and Path(entries[0]["sourceFile"]).suffix.lower() in IMAGE_EXT
-        frames = [_frame(aid, _shot_from_entry(e, roi), None, True) for e in entries]
+        stored = self._folder_names(folder)
+        frames = []
+        for e in entries:
+            shot = _shot_from_entry(e, roi)
+            frames.append(_frame(aid, shot, f"screenshot_{shot['idx']:02d}.jpg" in stored if stored is not None
+                                 else shot["outcome"] != "ERROR", f"original_{shot['idx']:02d}.jpg" in stored
+                                 if stored is not None else True))
+        m = re.search(r"/(\d{2})-(\d{2})-(\d{4})/[^/]+/output_data/", folder)     # the {DD-MM-YYYY} day folder
+        analysis_date = f"{m.group(3)}-{m.group(2)}-{m.group(1)}" if m else None
         return {"id": ref, "analysis_id": aid, "mode": "auto", "kind": "image" if image else "video",
+                "analysis_date": analysis_date,
                 "state": "done", "stage": "completed",
                 "created_at": rows[0]["createdAt"] if rows else None, "video_name": entries[0]["sourceFile"]
                 if entries else ref, "store_id": rows[0]["storeKey"] or None if rows else None,
@@ -278,7 +326,17 @@ class Service:
                 "frames": frames, "entries": entries, "roi": roi,
                 "store": {"storeKey": rows[0]["storeKey"] if rows else ""},
                 "s3": {"folder": folder, "individual_csv": key,
-                       "screenshots": [f"{folder}screenshot_{f['idx']:02d}.jpg" for f in frames]}}
+                       "report_csv": f"{folder}report.csv" if stored and "report.csv" in stored else None,
+                       "screenshots": [f"{folder}screenshot_{f['idx']:02d}.jpg" for f in frames
+                                       if f["annotated_url"]]}}
+
+    def _folder_names(self, folder: str) -> Optional[set[str]]:
+        """File names stored in an analysis folder (None when S3 cannot be listed)."""
+        try:
+            r = self.s3().list_objects_v2(Bucket=self.target.bucket, Prefix=folder, MaxKeys=100)
+            return {o["Key"][len(folder):] for o in r.get("Contents", [])}
+        except Exception:  # noqa: BLE001
+            return None
 
     def _roi_json(self, folder: str) -> Optional[dict[str, Any]]:
         from backend.core import s3 as s3core
@@ -317,7 +375,7 @@ class Service:
             return {"ok": False, "error": type(exc).__name__}
 
 
-ANALYSED = ("LITTER_DETECTED", "NO_LITTER", "NEEDS_REVIEW")       # screenshots with images
+LITTER, CLEAN, ERROR = "LITTER_DETECTED", "NO_LITTER_DETECTED", "ERROR"   # the only screenshot outcomes
 
 
 def _roi_health(s: Any) -> dict[str, Any]:
@@ -330,49 +388,48 @@ def _store(a: Any) -> dict[str, Any]:
     return {"storeKey": a.store_key, "cartId": a.cart_id, "storeName": a.store_name, "registered": bool(a.store_key)}
 
 
-def _frame(ref: str, s: dict[str, Any], jpg: Optional[bytes], original: bool = False) -> dict[str, Any]:
+def _frame(ref: str, s: dict[str, Any], has_image: bool, original: bool = False) -> dict[str, Any]:
     """One screenshot in the shape the Video Analysis page reads (frontend/api/sampledTypes.ts SampledFrame).
-    ``original``: the as-analysed screenshot is available (memory or S3 original_0N.jpg)."""
+    ``outcome``: LITTER_DETECTED / NO_LITTER_DETECTED, or ERROR (operational error: not analysed, never clean).
+    ``has_image``: the annotated screenshot exists; ``original``: the as-analysed screenshot exists."""
     base = f"/api/sampled/jobs/{ref}/frames/{s['idx']}"
-    ok = s.get("outcome") in ANALYSED
-    dets = s.get("detections") or []
+    dets = [d for d in s.get("detections") or [] if d.get("status") == "confirmed"]     # validated litter only
+    outcome = s.get("outcome") if s.get("outcome") in (LITTER, CLEAN) else ERROR
     return {"idx": s["idx"], "frame_idx": s.get("frame_idx"), "video_time_sec": s.get("video_time_sec"),
             "video_timestamp": hhmmss(s.get("video_time_sec")), "recording_timestamp": s.get("captured_at"),
-            "status": "saved" if ok else "failed", "outcome": s.get("outcome"), "error": s.get("error"),
-            "sampling_note": None, "detections": dets,
-            "counts": s.get("counts") or {"confirmed": sum(d.get("status") == "confirmed" for d in dets)},
-            "detection_count": sum(d.get("status") == "confirmed" for d in dets),
-            "original_url": f"{base}/original.jpg" if ok and original else None,
-            "download_original_url": f"{base}/original.jpg?download=1" if ok and original else None,
-            "annotated_url": f"{base}/annotated.jpg" if ok else None,
-            "download_annotated_url": f"{base}/annotated.jpg?download=1" if ok else None,
+            "status": "saved" if has_image else "failed", "outcome": outcome,
+            "error": s.get("error") if outcome == ERROR else None,
+            "error_type": s.get("error_type") if outcome == ERROR else None,
+            "detections": dets, "litter_count": len(dets), "detection_count": len(dets),
+            "counts": {"confirmed": len(dets)},
+            "original_url": f"{base}/original.jpg" if has_image and original else None,
+            "download_original_url": f"{base}/original.jpg?download=1" if has_image and original else None,
+            "annotated_url": f"{base}/annotated.jpg" if has_image else None,
+            "download_annotated_url": f"{base}/annotated.jpg?download=1" if has_image else None,
             "image_size": s.get("image_size"), "roi": s.get("roi")}
 
 
 def _idx(e: dict[str, Any]) -> int:
     """Screenshot number of an entry: ``<video>_s<n>.jpg`` -> n; an analysed image (``<stem>_<sha8>.jpg``) -> 1."""
-    if Path(e.get("sourceFile") or "").suffix.lower() in IMAGE_EXT:
-        return 1
-    m = re.search(r"_s(\d+)\.jpg$", e["imageName"])
-    return int(m.group(1)) if m else 1
+    from backend.service.report import screenshot_idx
+    return screenshot_idx(e)
 
 
 def _shot_from_entry(e: dict[str, Any], roi: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """A screenshot rebuilt from its CSV entry (after a restart; the boxes themselves are in the image) and the
-    video's roi.json (absent for analyses stored before the ROI restoration)."""
-    status = e["detectionStatus"]
-    dets = ([{"class": e["litterClass"], "confidence": float(e["confidenceScore"] or 0) / 100, "status": "confirmed"}]
-            if status == "litter_detected" and e.get("litterClass") else [])
-    review = status == "view_blocked" and "needs review" in (e.get("remark") or "")
-    out = {"idx": _idx(e), "captured_at": e["capturedAt"], "detections": dets,
-           "outcome": {"litter_detected": "LITTER_DETECTED", "clean": "NO_LITTER"}.get(
-               status, "NEEDS_REVIEW" if review else "UNREADABLE")}
+    analysis' roi.json (absent for analyses stored before the ROI restoration)."""
+    from backend.service import report as rp
+    outcome = rp.outcome_of(e)
+    dets = [{"class": c, "confidence": round(p / 100, 4), "status": "confirmed"} for c, p in rp.objects_of(e)]
+    dated_only = NOT_RECORDING_TIME in (e.get("remark") or "")    # capturedAt = the analysis date, not recorded
+    out = {"idx": _idx(e), "captured_at": None if dated_only else e["capturedAt"], "detections": dets,
+           "outcome": outcome, "error": rp.error_of(e) or None}
     if roi and roi.get("enabled"):
         size = roi.get("frame_size")
         out["image_size"] = size
         out["roi"] = {"applied": bool(roi.get("applied")), "source": roi.get("source"),
-                      "confidence": roi.get("confidence"), "area_frac": roi.get("area_frac"),
-                      "needs_review": not roi.get("reliable"), "reliable": roi.get("reliable"),
+                      "camera_id": roi.get("camera_id"), "confidence": roi.get("confidence"),
+                      "area_frac": roi.get("area_frac"), "reliable": roi.get("reliable"),
                       "reason": roi.get("reason"), "polygons": roi.get("polygons") or [], "frame_size": size}
     return out
 
@@ -383,30 +440,44 @@ def lifecycle(job: dict[str, Any]) -> str:
         state, {"analysing": "RUNNING_DETECTION", "generating_csv": "GENERATING_REPORT"}.get(stage, "PROCESSING"))
 
 
+def job_summary(job: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Binary result of one analysis: LITTER_DETECTED when a screenshot has validated litter, NO_LITTER_DETECTED when
+    the judged screenshots are all clean, ERROR when no screenshot could be judged. Operational errors are counted
+    separately and never as clean."""
+    frames = job.get("frames") or []
+    if not frames:
+        return None
+    done = job["state"] == "done"
+    litter = [f for f in frames if f["outcome"] == LITTER]
+    clean = [f for f in frames if f["outcome"] == CLEAN]
+    errors = [f for f in frames if f["outcome"] == ERROR]
+    n = sum(f["litter_count"] for f in frames)
+    overall = (LITTER if litter else CLEAN if clean else ERROR) if done else         "FAILED" if job["state"] == "failed" else ""
+    classes: dict[str, int] = {}
+    for f in litter:
+        for d in f["detections"]:
+            classes[d["class"]] = classes.get(d["class"], 0) + 1
+    return {"overall_analysis_status": overall, "detection_status": overall,
+            "total_objects_detected": n, "litter_count": n, "class_counts": classes,
+            "screenshots_planned": 1 if job.get("kind") == "image" else 4,
+            "screenshots_analysed": len(litter) + len(clean),
+            "screenshots_litter": len(litter), "screenshots_clean": len(clean), "screenshots_error": len(errors),
+            "errors": [{"idx": f["idx"], "error_type": f.get("error_type"), "error": f.get("error")} for f in errors],
+            "processing_duration_seconds": job.get("duration_sec", ""),
+            "note": (f"Stored in S3: {job['s3']['folder']}" if job.get("s3") else "")}
+
+
 def public_job(job: dict[str, Any]) -> dict[str, Any]:
     done = job["state"] == "done"
     frames = job.get("frames") or []
-    confirmed = sum(f["counts"].get("confirmed", 0) for f in frames)
-    review = sum(1 for f in frames for d in f["detections"] if d.get("status") == "candidate")
-    ok = [f for f in frames if f["status"] == "saved"]
     rid = job["id"]
     out = {k: v for k, v in job.items() if not k.startswith("_") and k not in ("entries", "recording")}
     out.update(lifecycle=lifecycle(job), frames=frames, identity=None, standard_outputs=None, csv_url=None,
-               reports={"detection_csv": f"/api/detect/video/{rid}/report?format=document",
-                        "summary_csv": f"/api/detect/video/{rid}/report?format=document",
+               reports={"report_csv": f"/api/detect/video/{rid}/report?format=csv",
+                        "detection_csv": f"/api/detect/video/{rid}/report?format=csv",
+                        "document_csv": f"/api/detect/video/{rid}/report?format=document",
                         "summary_json": f"/api/sampled/jobs/{rid}/summary.json"} if done else None,
-               summary={"overall_analysis_status": ("LITTER_OBSERVED" if confirmed else "NEEDS_REVIEW"
-                                                    if any(f.get("outcome") == "NEEDS_REVIEW" for f in frames)
-                                                    else "NO_LITTER_OBSERVED")
-                        if done else "FAILED" if job["state"] == "failed" else "",
-                        "total_objects_detected": confirmed, "unique_objects_estimated": confirmed,
-                        "total_high_severity": 0, "total_medium_severity": 0, "total_low_severity": 0,
-                        "screenshots_analysed": len(ok),
-                        "screenshots_planned": 1 if job.get("kind") == "image" else 4,
-                        "possible_litter_objects": review, "review_required": "TRUE" if review else "FALSE",
-                        "sampling_adjustments": 0, "alerts_created": 0,
-                        "processing_duration_seconds": job.get("duration_sec", ""),
-                        "note": (f"Stored in S3: {job['s3']['folder']}" if job.get("s3") else "")} if frames else None)
+               summary=job_summary(job))
     return out
 
 
@@ -514,8 +585,8 @@ def create_app() -> FastAPI:
                  {"component": "pavement_roi", "checked_at": _now(),
                   "status": ("operational" if s.roi_loaded else "offline" if s.roi_error else "degraded")
                   if s.roi_on else "degraded",
-                  "detail": (f"automatic pavement ROI ({s.settings.roi.model})" if s.roi_loaded
-                             else f"pavement ROI model not available ({s.roi_error}): screenshots need review"
+                  "detail": (f"calibrated camera ROI + automatic pavement ROI ({s.settings.roi.model})" if s.roi_loaded
+                             else f"pavement ROI model not available ({s.roi_error}): uncalibrated cameras cannot be analysed"
                              if s.roi_error else "pavement ROI model loading" if s.roi_on
                              else "pavement ROI switched off (LDM_ROI=off): full-frame detection")},
                  {"component": "storage", "status": "operational" if st["ok"] else "offline",
@@ -538,13 +609,101 @@ def create_app() -> FastAPI:
     def events(limit: int = 100) -> dict[str, Any]:
         return {"events": service().events[:limit]}
 
+    # ---------------------------------------------------------------- dashboard + alerts (validated results only)
+    def _filters(store: Optional[str], camera: Optional[str], date_from: Optional[str],
+                 date_to: Optional[str]) -> dict[str, Optional[str]]:
+        for d in (date_from, date_to):
+            if d and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", d):
+                raise HTTPException(422, f"date {d!r} must be YYYY-MM-DD")
+        return {"store": store or None, "camera": camera or None, "date_from": date_from or None,
+                "date_to": date_to or None}
+
+    def _options(recs: list[dict[str, Any]]) -> dict[str, list[str]]:
+        return {"stores": sorted({r["store_id"] for r in recs if r["store_id"]}),
+                "cameras": sorted({r["camera_id"] for r in recs if r["camera_id"]}),
+                "classes": sorted({c for r in recs for c, _ in r["objects"]})}
+
+    @app.get("/api/dashboard")
+    def dashboard(store: Optional[str] = None, camera: Optional[str] = None, date_from: Optional[str] = None,
+                  date_to: Optional[str] = None) -> dict[str, Any]:
+        from backend.service import report as rp
+        recs = service().records()
+        sel = rp.select(recs, **_filters(store, camera, date_from, date_to))
+        return {**rp.dashboard(sel), "options": _options(recs),
+                "filters": _filters(store, camera, date_from, date_to)}
+
     @app.get("/api/alerts")
-    def alerts() -> dict[str, Any]:
-        return {"alerts": [], "total": 0}
+    def alerts(store: Optional[str] = None, camera: Optional[str] = None, date_from: Optional[str] = None,
+               date_to: Optional[str] = None, limit: int = Query(100, ge=1, le=500),
+               offset: int = Query(0, ge=0)) -> dict[str, Any]:
+        from backend.service import report as rp
+        recs = service().records()
+        items = rp.alerts(rp.select(recs, **_filters(store, camera, date_from, date_to)))
+        return {"alerts": items[offset:offset + limit], "total": len(items), "options": _options(recs)}
+
+    # ---------------------------------------------------------------- camera pavement calibration
+    def _camera_out(cam: str, rec: dict[str, Any]) -> dict[str, Any]:
+        return {"camera_id": cam, "source": rec.get("source"), "polygons": rec.get("polygons") or [],
+                "frame_size": rec.get("frame_size"), "calibrated": rec.get("source") in ("manual", "sam_click"),
+                "calibrated_by": rec.get("calibrated_by"), "note": rec.get("note"),
+                "created_at": rec.get("created_at"), "updated_at": rec.get("updated_at"),
+                "reference": rec.get("reference")}
 
     @app.get("/api/cameras")
     def cameras() -> dict[str, Any]:
-        return {"cameras": []}
+        from backend.service.roi import calibrated
+        return {"cameras": [_camera_out(k, v) for k, v in sorted(calibrated(service().roi_store).items())]}
+
+    @app.get("/api/cameras/roi")
+    def camera_rois() -> dict[str, Any]:
+        doc = service().roi_store.all()
+        return {"cameras": [_camera_out(k, v) for k, v in sorted(doc.items()) if isinstance(v, dict)]}
+
+    @app.put("/api/cameras/{camera_id}/roi")
+    def calibrate_camera(camera_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        """One-time pavement calibration of a camera: polygons (normalised 0..1, drawn on an analysed screenshot of
+        that camera) + the screenshot they were drawn on (``job_id``, ``idx``) - its view signature lets later
+        uploads of the same camera be recognised and reuse the polygons. Body:
+        {"polygons": [{"points": [[x, y], ...], "holes": []}], "job_id": "...", "idx": 1, "note": "..."}"""
+        import cv2
+        import numpy as np
+        from backend.services import roi_service as rsv
+        cam = camera_id.strip()
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,40}", cam) or cam.lower() in ("upload", "unknown", "__global__"):
+            raise HTTPException(422, "camera_id must be 1-40 characters of A-Z a-z 0-9 . _ -")
+        try:
+            polys = rsv.validate_polygons(body.get("polygons"))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        job_id, idx = str(body.get("job_id") or ""), int(body.get("idx") or 1)
+        s = service()
+        jpg = s.screenshot(job_id, idx, original=True) if job_id and 1 <= idx <= 4 else None
+        img = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR) if jpg else None
+        if img is None:
+            raise HTTPException(422, "job_id / idx must name an analysed screenshot whose original is stored "
+                                     "(the polygons are drawn on it)")
+        h, w = img.shape[:2]
+        mask = rsv.polygons_mask(polys, img.shape)
+        old = s.roi_store.get(cam) or {}
+        now = _now()
+        rec = {"polygons": polys, "source": "manual", "confidence": 1.0, "needs_review": False,
+               "frame_signature": rsv.frame_signature(img), "frame_size": [int(w), int(h)],
+               "area_frac": round(float(mask.mean()), 4), "reference": {"job_id": job_id, "idx": idx},
+               "calibrated_by": str(body.get("calibrated_by") or "operator")[:60],
+               "note": str(body.get("note") or "")[:300],
+               "created_at": old.get("created_at") if old.get("source") == "manual" else now, "updated_at": now}
+        s.roi_store.put(cam, rec)
+        s.event("info", f"pavement ROI of camera {cam} calibrated ({len(polys)} polygon(s), "
+                        f"{rec['area_frac']:.0%} of the frame)")
+        return _camera_out(cam, rec)
+
+    @app.delete("/api/cameras/{camera_id}/roi")
+    def delete_calibration(camera_id: str) -> dict[str, Any]:
+        s = service()
+        if s.roi_store.get(camera_id) is None:
+            raise HTTPException(404, "camera has no stored pavement ROI")
+        s.roi_store.put(camera_id, None)
+        return {"camera_id": camera_id, "deleted": True}
 
     @app.get("/api/stores")
     def stores() -> dict[str, Any]:
@@ -574,37 +733,39 @@ def create_app() -> FastAPI:
                      recording_start: Optional[str] = Form(None, max_length=40)) -> dict[str, Any]:
         s = service()
         path, tmp, name, sha = await _save_upload(file)
-        try:
-            recording = _recording(recording_start, name)
-        except HTTPException:
-            shutil.rmtree(tmp, ignore_errors=True)
-            raise
+        # optional (API compatibility); the upload UI sends none: the worker then uses a verified recording time
+        # (NVR file name / trusted container metadata) or else the analysis date, marked as such
+        recording = (recording_start or "").strip()
         job = await asyncio.to_thread(s.submit, path, tmp, name, sha, recording, store_id or None, camera_id or None)
         if job["duplicate_of_active"]:
             response.status_code = 200
         return {"id": job["id"], "filename": name, "job_id": job["id"], "job_state": job["state"],
+                "analysis_date": job["analysis_date"],
                 "duplicate_of_active": job["duplicate_of_active"], "previously_received": []}
 
     # ---------------------------------------------------------------- image analysis
     @app.post("/api/images", status_code=201)
     async def upload_image(response: Response, file: UploadFile = File(...),
-                           capture_date: str = Form(..., max_length=40),
+                           capture_date: Optional[str] = Form(None, max_length=40),
                            store_id: Optional[str] = Form(None, max_length=64),
                            camera_id: Optional[str] = Form(None, max_length=40)) -> dict[str, Any]:
-        """One image + its capture date (YYYY-MM-DD or YYYY-MM-DDTHH:MM[:SS]) -> a one-screenshot job; poll it at
-        /api/sampled/jobs/{job_id} like a video analysis."""
+        """One image (+ optional capture date YYYY-MM-DD or YYYY-MM-DDTHH:MM[:SS]; without one the analysis date is
+        used, marked as such) -> a one-screenshot job; poll it at /api/sampled/jobs/{job_id} like a video analysis."""
         from backend.service.analysis import AnalysisError, capture_time
-        try:
-            capture_time(capture_date)                    # refuse a bad date before the upload is kept
-        except AnalysisError as exc:
-            raise HTTPException(422, str(exc)) from None
+        capture_date = (capture_date or "").strip()
+        if capture_date:
+            try:
+                capture_time(capture_date)                # refuse a bad date before the upload is kept
+            except AnalysisError as exc:
+                raise HTTPException(422, str(exc)) from None
         s = service()
         path, tmp, name, sha = await _save_upload(file, IMAGE_EXT, MAX_IMAGE_MB, "image")
-        job = await asyncio.to_thread(s.submit, path, tmp, name, sha, capture_date.strip(), store_id or None,
+        job = await asyncio.to_thread(s.submit, path, tmp, name, sha, capture_date, store_id or None,
                                       camera_id or None, "image")
         if job["duplicate_of_active"]:
             response.status_code = 200
         return {"id": job["id"], "filename": name, "job_id": job["id"], "job_state": job["state"],
+                "analysis_date": job["analysis_date"],
                 "duplicate_of_active": job["duplicate_of_active"], "previously_received": []}
 
     @app.get("/api/sampled/jobs/{job_id}")
@@ -658,8 +819,12 @@ def create_app() -> FastAPI:
         return {}
 
     @app.get("/api/detect/video/{job_id}/report")
-    def video_report(job_id: str, format: str = "table", per_object: bool = False) -> Any:
+    def video_report(job_id: str, format: str = "table") -> Any:
+        """``format=csv``: the standard six-column report of this analysis (store_id, camera_id, timestamp,
+        litter_class, confidence_score, detection_status); ``document``: the stored 11-column document;
+        ``table``: the six-column rows as JSON."""
         from backend.core import s3 as s3core
+        from backend.service import report as rp
         s = service()
         j = s.job(job_id)
         if j is None:
@@ -675,57 +840,39 @@ def create_app() -> FastAPI:
             return Response(text.encode("utf-8"), media_type="text/csv; charset=utf-8",
                             headers={"Content-Disposition": f'attachment; filename="{key.rsplit("/", 1)[-1]}"',
                                      "X-Report-Entries": str(n)})
-        rows = [_dash_row(job_id, e, j) for e in j["entries"]]
-        if per_object:
-            rows = [r | {"row_kind": "object"} for r in rows]
-        summ = {k: sum(1 for r in rows if r["detection_status"] == k) for k in ("litter_detected", "clean",
-                                                                                 "view_blocked")}
-        return {"total": len(rows), "rows": rows, "summary": summ, "columns": list(rows[0]) if rows else []}
+        store_key = (j.get("store") or {}).get("storeKey") or j.get("store_id") or ""
+        rows = rp.entries_report_rows(j["entries"], store_key)
+        if format == "csv":
+            name = f"{j.get('analysis_id') or job_id}_report.csv"
+            return Response(rp.to_csv(rows).encode("utf-8"), media_type="text/csv; charset=utf-8",
+                            headers={"Content-Disposition": f'attachment; filename="{name}"',
+                                     "X-Report-Entries": str(len(rows))})
+        return {"total": len(rows), "rows": rows, "columns": rp.REPORT_COLUMNS,
+                "summary": {k: sum(1 for r in rows if r["detection_status"] == k) for k in (LITTER, CLEAN)}}
 
     # ---------------------------------------------------------------- results
     @app.get("/api/results/checks")
     def checks(store: Optional[str] = None, camera: Optional[str] = None, status: Optional[str] = None,
-               litter_class: Optional[str] = None, min_confidence: Optional[float] = Query(None, ge=0, le=100),
-               date_from: Optional[str] = None, date_to: Optional[str] = None, job_id: Optional[str] = None,
-               limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0)) -> dict[str, Any]:
-        s = service()
-        try:
-            data = s.individual()
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(503, f"Reading results from S3 failed ({type(exc).__name__}).") from None
-        # one row per screenshot entry; a reanalysed input counts once - the latest analysis wins, exactly as in the
-        # complete CSV (documents.merge_analysis); earlier analyses stay untouched in their own S3 folders
-        latest: dict[tuple[str, str, str], tuple[tuple[str, str], dict[str, Any]]] = {}
-        for ref, _key, docs_rows in data:
-            for r in docs_rows:
-                for e in r["entries"]:
-                    k, stamp = (r["storeKey"], e["sourceFile"], e["imageName"]), (r["createdAt"] or "", ref)
-                    if k not in latest or stamp > latest[k][0]:
-                        latest[k] = (stamp, _check_row(ref, r, e))
-        rows = [v[1] for v in latest.values()]
-        rows.sort(key=lambda r: (r["timestamp"] or "", r["image_name"]), reverse=True)
-        opts = {"stores": sorted({r["store_key"] for r in rows if r["store_key"]}),
-                "cameras": sorted({r["camera_id"] for r in rows if r["camera_id"]}),
-                "classes": sorted({r["litter_class"] for r in rows if r["litter_class"]})}
-
-        def keep(r: dict[str, Any]) -> bool:
-            if store and r["store_key"] != store or camera and r["camera_id"] != camera:
-                return False
-            if status and r["detection_status"] != status or litter_class and r["litter_class"] != litter_class:
-                return False
-            if min_confidence is not None and float(r["confidence_score"] or 0) < min_confidence:
-                return False
-            day = (r["timestamp"] or "")[:10]
-            if date_from and day < date_from or date_to and day > date_to or job_id and r["job_id"] != job_id:
-                return False
-            return True
-        sel = [r for r in rows if keep(r)]
-        summ = {"total": len(sel), "import_ready": sum(r["import_ready"] for r in sel),
-                "time_unknown": 0, "no_camera": sum(1 for r in sel if not r["camera_id"]),
-                **{k: sum(1 for r in sel if r["detection_status"] == k)
-                   for k in ("litter_detected", "clean", "view_blocked")}}
-        return {"rows": sel[offset:offset + limit], "total": len(sel), "summary": summ, "options": opts,
-                "columns": [], "problems": []}
+               litter_class: Optional[str] = None, date_from: Optional[str] = None, date_to: Optional[str] = None,
+               job_id: Optional[str] = None, limit: int = Query(100, ge=1, le=500),
+               offset: int = Query(0, ge=0)) -> dict[str, Any]:
+        """One row per analysed screenshot (latest analysis per input). ``detection_status``: LITTER_DETECTED /
+        NO_LITTER_DETECTED; screenshots that could not be analysed are ERROR rows with the reason."""
+        from backend.service import report as rp
+        recs = service().records()
+        sel = rp.select(recs, **_filters(store, camera, date_from, date_to))
+        if status:
+            sel = [r for r in sel if r["outcome"] == status.upper()]
+        if litter_class:
+            sel = [r for r in sel if any(c == litter_class for c, _ in r["objects"])]
+        if job_id:
+            sel = [r for r in sel if r["analysis_id"] == job_id]
+        rows = [_check_row(r) for r in sel]
+        summ = {"total": len(rows), LITTER: sum(1 for r in sel if r["outcome"] == LITTER),
+                CLEAN: sum(1 for r in sel if r["outcome"] == CLEAN),
+                ERROR: sum(1 for r in sel if r["outcome"] == ERROR),
+                "litter_objects": sum(len(r["objects"]) for r in sel)}
+        return {"rows": rows[offset:offset + limit], "total": len(rows), "summary": summ, "options": _options(recs)}
 
     @app.get("/api/results/checks/{job_id}/{idx}/image.jpg")
     def check_image(job_id: str, idx: int) -> Response:
@@ -745,8 +892,16 @@ def create_app() -> FastAPI:
                         headers={"Content-Disposition": f'attachment; filename="{name}"', "X-Report-Entries": str(n)})
 
     @app.get("/api/results/document.csv")
-    def document_csv() -> Response:
-        return _complete()
+    def document_csv(store: Optional[str] = None, camera: Optional[str] = None, date_from: Optional[str] = None,
+                     date_to: Optional[str] = None) -> Response:
+        """The standard six-column CSV report of every stored analysis (latest per input), filtered."""
+        from backend.service import report as rp
+        sel = rp.select(service().records(), **_filters(store, camera, date_from, date_to))
+        rows = rp.report_rows(sel)
+        name = f"litter_report_{dt.datetime.now(IST):%Y_%m_%d}.csv"
+        return Response(rp.to_csv(rows).encode("utf-8"), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"',
+                                 "X-Report-Entries": str(len(rows))})
 
     @app.get("/api/v1/reports/complete.csv")
     def complete_v1() -> Response:
@@ -780,27 +935,17 @@ def create_app() -> FastAPI:
     return app
 
 
-def _dash_row(ref: str, e: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
-    idx = _idx(e)
-    return {"timestamp": e["capturedAt"], "camera_id": e["cameraId"], "image_name": e["imageName"],
-            "image_url": f"/api/sampled/jobs/{ref}/frames/{idx}/annotated.jpg?download=1",
-            "litter_class": e["litterClass"], "confidence_score": e["confidenceScore"],
-            "detection_status": e["detectionStatus"], "remark": e["remark"], "store_name": e["storeName"],
-            "source_file": e["sourceFile"], "screenshot": idx, "row_kind": "screenshot"}
-
-
-def _check_row(ref: str, row: dict[str, Any], e: dict[str, Any]) -> dict[str, Any]:
-    idx = _idx(e)
-    assigned = bool(row["storeKey"])
-    return {"job_id": ref, "idx": idx, "image_url": f"/api/sampled/jobs/{ref}/frames/{idx}/annotated.jpg",
-            "timestamp": e["capturedAt"], "time_warning": None, "camera_id": e["cameraId"],
-            "camera_raw": e["cameraId"], "image_name": e["imageName"], "litter_class": e["litterClass"],
-            "confidence_score": e["confidenceScore"], "detection_status": e["detectionStatus"], "remark": e["remark"],
-            "cart_id": str(row["cartId"] or ""), "store_key": row["storeKey"], "store_name": row["storeName"],
-            "store_flag": "" if assigned else "unassigned", "job_store_id": row["storeKey"] or None, "bundle": None,
-            "import_ready": assigned and bool(e["cameraId"]),
-            "import_issue": None if assigned and e["cameraId"] else
-            ("store not registered in config/store_config.json" if not assigned else "no camera id")}
+def _check_row(r: dict[str, Any]) -> dict[str, Any]:
+    objs = [{"litter_class": c, "confidence_score": p} for c, p in r["objects"]]
+    return {"job_id": r["analysis_id"], "idx": r["idx"],
+            "image_url": f"/api/sampled/jobs/{r['analysis_id']}/frames/{r['idx']}/annotated.jpg",
+            "original_url": f"/api/sampled/jobs/{r['analysis_id']}/frames/{r['idx']}/original.jpg",
+            "timestamp": r["timestamp"], "store_id": r["store_id"], "store_key": r["store_id"],
+            "camera_id": r["camera_id"], "image_name": r["image_name"], "source_file": r["source_file"],
+            "detection_status": r["outcome"], "litter_count": len(objs), "objects": objs,
+            "litter_class": objs[0]["litter_class"] if objs else "",
+            "confidence_score": f"{objs[0]['confidence_score']:.2f}" if objs else "",
+            "error": r["error"] or None}
 
 
 app = create_app()

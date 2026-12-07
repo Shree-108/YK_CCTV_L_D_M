@@ -1,5 +1,5 @@
 """One video -> the four screenshot entries (one image -> one entry) of the 11-column store/day document, with no
-database and no files kept. ``analyse_image`` runs the same per-picture step (``detect_picture``) as a video screenshot.
+database and no files kept. ``analyse_image`` runs the same per-picture steps (``analyse_pictures`` + ``finish_picture``) as a video screenshot.
 
 The steps and functions are the Quick Video Analysis ones, unchanged:
 
@@ -9,15 +9,17 @@ The steps and functions are the Quick Video Analysis ones, unchanged:
        an unreadable screenshot -> UNREADABLE = view_blocked; a failed decode is not a camera check)
     -> garbage_export.describe + daily_csv entry fields, exactly as daily_csv.job_entries
 
-Monitored pavement (owner brief 2026-12-01, backend/service/roi.py): one automatic pavement ROI per video, voted over
-its four screenshots. The detector still sees the unchanged full frame; boxes off the pavement are excluded afterwards
-(never counted or written as litter). Per screenshot:
-    reliable ROI + confirmed litter on it        -> LITTER_DETECTED  (litter_detected)
-    reliable ROI, nothing confirmed on it        -> NO_LITTER        (clean; candidates stay "under review")
-    reliable ROI, pavement mostly covered by people / vehicles, nothing confirmed -> NEEDS_REVIEW (view_blocked)
-    no / unreliable ROI                          -> NEEDS_REVIEW     (view_blocked; never clean, no full-frame fallback)
-    litter only off the pavement                 -> excluded, listed in the remark, never counted
-``LDM_ROI=off`` restores the earlier full-frame service exactly.
+Owner brief 2026-12-06 (precision + binary results), per picture:
+    integrity check (backend/sampling/frame_quality.integrity_problem)  -> damaged / blank: ERROR (operational)
+    monitored pavement: the camera's calibrated polygon (given or recognised from the picture), else the automatic
+        pavement region of backend/service/roi.py (one per video, voted over its screenshots; never the road)
+    full-frame detector -> filters -> boxes off the pavement rejected -> backend/service/validation.py rules
+        (frame edge, pavement-joint slivers, evidence threshold with cross-screenshot persistence, people /
+        vehicles, duplicates)
+    outcome: validated litter -> LITTER_DETECTED; none -> NO_LITTER_DETECTED (clean); pavement not determined /
+        unreliable / mostly covered -> ERROR (operational, never "clean")
+Only two detection outcomes exist for the user. Internally every rejected box keeps its reason (diagnostics).
+``LDM_ROI=off`` restores full-frame detection (validation rules still apply).
 
 Differences on purpose: no database rows, no alerts, no annotated images or reports on disk.
 All files live in the caller's temporary directory, which the caller deletes.
@@ -41,10 +43,13 @@ from backend.sampling.plan import plan_fixed
 from backend.services import daily_csv as dc
 from backend.services import garbage_export as ge
 from backend.service import roi as service_roi
-from backend.services.pipeline import detect_image
+from backend.sampling.frame_quality import integrity_problem
+from backend.service import annotate as ann
+from backend.service import validation as val
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-OUTCOME_FOR_EXTRACT = {"unreadable": "UNREADABLE", "failed": "FAILED"}
+OUTCOME_FOR_EXTRACT = {"unreadable": "ERROR", "failed": "ERROR"}
+LITTER_OUT, CLEAN_OUT, ERROR_OUT = "LITTER_DETECTED", "NO_LITTER_DETECTED", "ERROR"
 
 
 class AnalysisError(ValueError):
@@ -76,14 +81,35 @@ class Analysis:
         return sorted({dc.day_of(e["capturedAt"]) for e in self.entries})
 
 
+ANALYSIS_DATE_SOURCE = "analysis date"     # TimeBase.source of the auto-assigned upload date (not a recording time)
+
+
+def analysis_date_note(day: dt.date, what: str = "recording") -> str:
+    """The time note (-> remark column) of an entry whose capturedAt is the auto-assigned analysis date."""
+    return (f"{ANALYSIS_DATE_SOURCE} {day:%d-%m-%Y} (auto-assigned at upload, Asia/Kolkata; the {what} time is "
+            "unknown - capturedAt is NOT a recording timestamp)")
+
+
 def time_base(video: Path, original_name: str, duration: Optional[float], recording: str,
-              trust_container_time: bool) -> ge.TimeBase:
+              trust_container_time: bool, analysis_date: Optional[dt.date] = None) -> ge.TimeBase:
     """Recording start. ``recording`` is the supplied recording DATE (YYYY-MM-DD) or start DATE-TIME.
 
     A date-time is used as the operator-entered start (the existing rule: it must agree with a time found in the
     file name). A date alone needs the time of day from the file name (the NVR export name), and that date must be
-    the supplied one. Nothing is invented: without a usable time the request is refused."""
+    the supplied one.
+
+    No ``recording`` (the upload UI sends none): a verified recording start (trusted container metadata, NVR file
+    name) is used when there is one; otherwise, with ``analysis_date``, the auto-assigned analysis date at 00:00:00
+    IST, marked as such (source ``analysis date``; the screenshots are not offset, so no time of day is invented).
+    Without either the request is refused."""
     recording = (recording or "").strip()
+    if not recording and analysis_date is not None:
+        try:
+            return ge.resolve_time_base(video_path=video, original_name=original_name, duration_sec=duration,
+                                        manual_start=None, trust_container_time=trust_container_time)
+        except ge.ExportError:
+            return ge.TimeBase(dt.datetime.combine(analysis_date, dt.time(0, 0), dc.IST), ANALYSIS_DATE_SOURCE,
+                               analysis_date_note(analysis_date)[len(ANALYSIS_DATE_SOURCE) + 1:])
     if not recording:
         raise AnalysisError("recording_date is required (YYYY-MM-DD, or the recording start YYYY-MM-DDTHH:MM:SS).")
     if DATE_RE.match(recording):
@@ -130,7 +156,8 @@ def _sha256(path: Path) -> str:
 def analyse_video(video: Path, original_name: str, recording: str, *, engine: Any, settings: Any,
                   export_settings: ge.Settings, workdir: Path, store_id: Optional[str] = None,
                   camera_id: Optional[str] = None, allowed_classes: Optional[set[str]] = None,
-                  roi_store: Any = None) -> Analysis:
+                  roi_store: Any = None, analysis_date: Optional[dt.date] = None,
+                  rules: Optional[val.Rules] = None) -> Analysis:
     t0 = time.perf_counter()
     name = Path(original_name or video.name).name
     try:
@@ -139,7 +166,17 @@ def analyse_video(video: Path, original_name: str, recording: str, *, engine: An
         raise AnalysisError(str(exc)) from None
     del _preview
     fps, frames, duration = float(meta["fps"]), int(meta["frames"]), meta.get("duration_sec")
-    tb = time_base(video, name, duration, recording, getattr(export_settings, "trust_container_time", False))
+    tb = time_base(video, name, duration, recording, getattr(export_settings, "trust_container_time", False),
+                   analysis_date)
+    dated_only = tb.source == ANALYSIS_DATE_SOURCE        # a date, not a recording start: no per-screenshot offset
+
+    def shot_time(seconds: Optional[float]) -> dt.datetime:
+        return tb.start if dated_only else tb.start + dt.timedelta(seconds=float(seconds or 0.0))
+
+    def shot_note(seconds: Optional[float]) -> str:
+        if dated_only:
+            return f"time source: {tb.source} {tb.detail}; video position {float(seconds or 0):.3f} s"
+        return f"time source: {tb.source} ({tb.detail}) + {float(seconds or 0):.3f} s"
     try:
         samples = plan_fixed(frames, fps)
     except ValueError as exc:
@@ -157,54 +194,61 @@ def analyse_video(video: Path, original_name: str, recording: str, *, engine: An
     images: dict[int, bytes] = {}
     originals: dict[int, bytes] = {}
     pictures: dict[int, Any] = {}
-    infer_ms = 0.0
     ordered = sorted(extracted, key=lambda x: x.sample.idx)
+    times: dict[int, tuple[dt.datetime, str, Any]] = {}
     for e in ordered:
         idx = e.sample.idx
-        at = tb.start + dt.timedelta(seconds=float(e.seconds or 0.0))
-        tnote = f"time source: {tb.source} ({tb.detail}) + {float(e.seconds or 0):.3f} s"
+        at = shot_time(e.seconds)
+        tnote = shot_note(e.seconds)
+        times[idx] = (at, tnote, e)
         if e.status != "saved" or e.image is None:
-            outcome = OUTCOME_FOR_EXTRACT.get(e.status, "FAILED")
-            shots.append({"idx": idx, "outcome": outcome, "video_time_sec": e.seconds, "error": e.error})
-            if outcome == "UNREADABLE":                   # a blocked / unusable view is still a camera check
-                checks.append(ge.Check(cam, at, f"s{idx}", ge.BLOCKED, [], [], reason=e.error or "", notes=[],
+            err = e.error or "the screenshot could not be decoded"
+            shots.append({"idx": idx, "outcome": ERROR_OUT, "error_type": "unreadable_frame",
+                          "video_time_sec": e.seconds, "error": err})
+            if e.status == "unreadable":                  # a blocked / unusable view is still a camera check
+                checks.append(ge.Check(cam, at, f"s{idx}", ge.BLOCKED, [], [], reason=err, notes=[],
                                        time_note=tnote, idx=idx))
             continue
         # the app analyses the SAVED screenshot (JPEG q95, sampling/runner.py reads it back with cv2.imread); the
         # same round trip is required for identical detections
         img = cv2.imread(str(e.path)) if e.path else None
         if img is None:
-            shots.append({"idx": idx, "outcome": "FAILED", "video_time_sec": e.seconds,
-                          "error": "the saved screenshot could not be read back"})
+            shots.append({"idx": idx, "outcome": ERROR_OUT, "error_type": "unreadable_frame",
+                          "video_time_sec": e.seconds, "error": "the saved screenshot could not be read back"})
             continue
-        pictures[idx] = img
         originals[idx] = Path(str(e.path)).read_bytes()
         e.image = None                                    # release the decoded picture (the JPEG is re-read)
+        bad = integrity_problem(img)
+        if bad:                                           # damaged decode: operational error, never "clean"
+            images[idx] = _jpg(ann.annotate(img, [], error=bad))
+            shots.append({"idx": idx, "outcome": ERROR_OUT, "error_type": "corrupted_frame", "error": bad,
+                          "video_time_sec": e.seconds, "frame_idx": e.frame, "detections": [],
+                          "counts": {"confirmed": 0}, "image_size": [int(img.shape[1]), int(img.shape[0])]})
+            checks.append(ge.Check(cam, at, f"s{idx}", ge.BLOCKED, [], [], reason=bad, notes=[], time_note=tnote,
+                                   idx=idx))
+            continue
+        pictures[idx] = img
     t_roi = time.perf_counter()
     vroi = service_roi.resolve(pictures, cam, settings, roi_store)
     roi_ms = (time.perf_counter() - t_roi) * 1000
+    if vroi.camera_id and not cam:                        # camera recognised from its calibrated view
+        cam = vroi.camera_id
+        store_key, cart_id, store_name, store_source = resolve_store(export_settings, store_id, cam)
+        for c in checks:
+            c.camera_id = cam
     assigned = store_key != dc.UNASSIGNED
-    hud_store = store_key if assigned else (store_id or "UNKNOWN")
-    for e in ordered:
-        idx = e.sample.idx
-        img = pictures.pop(idx, None)
-        if img is None:
-            continue
-        at = tb.start + dt.timedelta(seconds=float(e.seconds or 0.0))
-        tnote = f"time source: {tb.source} ({tb.detail}) + {float(e.seconds or 0):.3f} s"
-        header = (f"Store: {hud_store}  Camera: {camera_id or 'UNKNOWN'}",
-                  f"Screenshot {idx}  video time {e.seconds or 0:.1f} s")           # as sampling/runner.py
-        check, shot, jpg, ms = detect_picture(
-            engine, img, settings, vroi, cam=cam, idx=idx, at=at, time_note=tnote,
-            filename=Path(str(e.path)).name, header=header,
-            detect_kw={"source_type": "sample", "frame_idx": e.frame or 0, "video_time_sec": e.seconds},
-            shot_base={"video_time_sec": e.seconds, "frame_idx": e.frame})
+    results, infer_ms = analyse_pictures(engine, pictures, settings, vroi, rules)
+    for idx in sorted(results):
+        at, tnote, e = times[idx]
+        check, shot, jpg = finish_picture(results[idx], vroi, settings, cam=cam, idx=idx, at=at, time_note=tnote,
+                                          caption=_caption(store_key if assigned else "", cam, e.seconds),
+                                          shot_base={"video_time_sec": e.seconds, "frame_idx": e.frame})
         checks.append(check)
         shots.append(shot)
-        if jpg is not None:
-            images[idx] = jpg
-        infer_ms += ms
-        img = None
+        images[idx] = jpg
+    pictures.clear()
+    checks.sort(key=lambda c: c.idx or 0)
+    shots.sort(key=lambda x: x["idx"])
     del extracted
     t3 = time.perf_counter()
 
@@ -241,70 +285,91 @@ def _entry(c: ge.Check, cam: str, image_name: str, store_name: str, source_file:
             "remark": remark, "storeName": store_name, "sourceFile": source_file}
 
 
-def detect_picture(engine: Any, img: Any, settings: Any, vroi: service_roi.VideoRoi, *, cam: str, idx: int,
-                   at: dt.datetime, time_note: str, filename: str, header: tuple[str, ...],
-                   detect_kw: dict[str, Any], shot_base: dict[str, Any]
-                   ) -> tuple[ge.Check, dict[str, Any], Optional[bytes], float]:
-    """One analysed picture (a video screenshot or an uploaded image): the existing ``pipeline.detect_image`` (same
-    engine, settings, filters, confirmation, shadow / physical-object validation, ROI filter) -> the pavement-ROI
-    decision -> (camera check, screenshot block for the UI, annotated JPEG q90, inference ms)."""
-    res = detect_image(engine, img, settings, None, None, None, cam or "upload", filename, None,
-                       header=header, roi=vroi.ctx, **detect_kw)
-    annotated = res.pop("annotated", None)
-    jpg = None
-    if annotated is not None:                          # the app stores annotated screenshots as JPEG q90
-        ok, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 90])
-        if ok:
-            jpg = buf.tobytes()
-    del annotated
-    litter = [(d["class"], float(d["confidence"])) for d in res["detections"] if d.get("status") == "confirmed"]
-    review = [(d["class"], float(d["confidence"])) for d in res["detections"] if d.get("status") == "candidate"]
-    block = res.get("roi") or {}
-    excluded = [(x["class"], float(x["confidence"])) for x in block.get("excluded_outside") or []
-                if x.get("status_before") in ("confirmed", "candidate")]
+def _jpg(img: Any) -> bytes:
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])      # annotated screenshots: JPEG q90
+    return buf.tobytes() if ok else b""
+
+
+def _caption(store: str, cam: str, seconds: Optional[float]) -> str:
+    parts = [f"store {store}" if store else "", f"camera {cam}" if cam else "",
+             f"video {seconds:.1f} s" if seconds is not None else ""]
+    return "  ".join(p for p in parts if p)
+
+
+def analyse_pictures(engine: Any, pictures: dict[int, Any], settings: Any, vroi: service_roi.VideoRoi,
+                     rules: Optional[val.Rules] = None) -> tuple[dict[int, val.Picture], float]:
+    """Model boxes of every picture of ONE video (or one image), then the validation rules across them."""
+    out: dict[int, val.Picture] = {}
+    for idx in sorted(pictures):
+        out[idx] = val.detect_candidates(engine, pictures[idx], settings, vroi.ctx, idx)
+    r = rules or val.Rules.from_env()
+    val.validate(list(out.values()), r, val.people_detector(settings) if r.people_check else None)
+    return out, sum(p.inference_ms for p in out.values())
+
+
+def picture_error(vroi: service_roi.VideoRoi, settings: Any, idx: int, litter: bool) -> tuple[str, str]:
+    """(error_type, message) when the picture cannot be judged, else ("", "")."""
+    if vroi.ctx is None:                               # LDM_ROI=off: full frame, nothing to determine
+        return "", ""
+    if not vroi.active:
+        return ("no_monitored_pavement",
+                f"monitored pavement not determined ({vroi.reason or 'no pavement found'}) - calibrate this "
+                "camera's pavement once")
+    if not vroi.reliable:
+        return ("roi_unreliable", f"monitored pavement unreliable ({vroi.reason}) - calibrate this camera's "
+                                  "pavement once")
+    if not litter and vroi.obstructed.get(idx, 0.0) > settings.roi.max_obstructed_frac:
+        return ("pavement_obstructed",
+                f"monitored pavement {vroi.obstructed[idx]:.0%} covered by people / vehicles - not judged")
+    return "", ""
+
+
+def finish_picture(p: val.Picture, vroi: service_roi.VideoRoi, settings: Any, *, cam: str, idx: int,
+                   at: dt.datetime, time_note: str, caption: str, shot_base: dict[str, Any]
+                   ) -> tuple[ge.Check, dict[str, Any], bytes]:
+    """Outcome of one validated picture -> (camera check for the CSV, screenshot block for the UI, annotated JPEG)."""
+    litter_dets = p.validated
+    err_type, err = picture_error(vroi, settings, idx, bool(litter_dets))
+    if err:
+        litter_dets = []
+    litter = [(d.cls_name, float(d.confidence)) for d in litter_dets]
+    polygons = vroi.ctx.polygons if vroi.ctx is not None and vroi.active else None
+    jpg = _jpg(ann.annotate(p.image, litter_dets, polygons=polygons, error=err or None, caption=caption))
     roi_note = vroi.note()
     notes = [roi_note] if roi_note else []
-    if excluded:
-        k = len(excluded)
-        notes.append(f"{k} object{'s' if k != 1 else ''} outside the monitored pavement excluded, not counted: "
-                     f"{ge._objects(excluded)}")
-    reason = ""
-    if vroi.ctx is None:                               # LDM_ROI=off: the earlier full-frame service
-        status = ge.LITTER if litter else ge.CLEAN
-    elif not vroi.active or not vroi.reliable:         # never clean, never a full-frame fallback
-        status, reason = ge.BLOCKED, ("monitored pavement not determined - needs review" if not vroi.active
-                                      else "monitored pavement unreliable - needs review")
-        review, litter = litter + review, []
+    if err:
+        status, outcome = ge.BLOCKED, ERROR_OUT
     elif litter:
-        status = ge.LITTER
-    elif vroi.obstructed.get(idx, 0.0) > settings.roi.max_obstructed_frac:
-        status = ge.BLOCKED
-        reason = (f"monitored pavement {vroi.obstructed[idx]:.0%} covered by people / vehicles - "
-                  f"needs review")
+        status, outcome = ge.LITTER, LITTER_OUT
     else:
-        status = ge.CLEAN
-    outcome = {ge.LITTER: "LITTER_DETECTED", ge.CLEAN: "NO_LITTER"}.get(status, "NEEDS_REVIEW")
-    check = ge.Check(cam, at, f"s{idx}", status, litter, review, reason=reason, notes=notes, time_note=time_note,
-                     idx=idx)
+        status, outcome = ge.CLEAN, CLEAN_OUT
+    check = ge.Check(cam, at, f"s{idx}", status, litter, [], reason=err, notes=notes, time_note=time_note, idx=idx)
+    h, w = p.shape[:2]
     shot = {"idx": idx, "outcome": outcome, **shot_base,
-            "counts": res["counts"], "validation": res.get("validation"),
-            "image_size": res.get("image_size"), "error": reason or None,
-            **({"roi": _frame_roi(block, vroi)} if vroi.ctx is not None else {}),
-            "detections": [{k: d[k] for k in ("class", "confidence", "bbox", "status") if k in d}
-                           | ({"reason": d["reason"]} if d.get("reason") else {})
-                           for d in res["detections"]]}
-    return check, shot, jpg, float(res.get("inference_ms") or 0)
+            "counts": {"confirmed": len(litter)}, "image_size": [int(w), int(h)],
+            "error": err or None, **({"error_type": err_type} if err_type else {}),
+            "rejected": val.rejected_summary(p),                       # internal diagnostics only
+            **({"roi": _frame_roi(p.block or {}, vroi)} if vroi.ctx is not None else {}),
+            "detections": [{"class": d.cls_name, "confidence": round(float(d.confidence), 4),
+                            "bbox": [round(float(v), 1) for v in d.bbox], "status": "confirmed"}
+                           for d in litter_dets]}
+    return check, shot, jpg
 
 
 # ============================================================================================ single image
 IMAGE_EXT = (".bmp", ".jpeg", ".jpg", ".png", ".webp")          # as the earlier Image Analysis (api/deps.IMAGE_EXTS)
 
 
-def capture_time(capture: str) -> tuple[dt.datetime, str]:
+def capture_time(capture: str, analysis_date: Optional[dt.date] = None) -> tuple[dt.datetime, str]:
     """(capturedAt, remark time note) of an uploaded image from the operator-entered capture date (YYYY-MM-DD) or
     date-time (YYYY-MM-DDTHH:MM[:SS], camera-local India time). A date alone is kept as the date: the time of day is
-    shown as 00:00:00 and the remark says it was not given - nothing is invented."""
+    shown as 00:00:00 and the remark says it was not given - nothing is invented.
+    No capture date (the upload UI sends none) + ``analysis_date``: the auto-assigned analysis date at 00:00:00 IST,
+    with a remark saying it is the analysis date and not a recording timestamp."""
     capture = (capture or "").strip()
+    if not capture and analysis_date is not None:
+        return (dt.datetime.combine(analysis_date, dt.time(0, 0), dc.IST),
+                "time source: " + analysis_date_note(analysis_date, "capture"))
     if not capture:
         raise AnalysisError("capture_date is required (YYYY-MM-DD, optionally with the time: YYYY-MM-DDTHH:MM).")
     if DATE_RE.match(capture):
@@ -330,13 +395,14 @@ def image_entry_name(original_name: str, sha256_hex: str) -> str:
 
 def analyse_image(image: Path, original_name: str, capture: str, *, engine: Any, settings: Any,
                   export_settings: ge.Settings, store_id: Optional[str] = None, camera_id: Optional[str] = None,
-                  allowed_classes: Optional[set[str]] = None, roi_store: Any = None) -> Analysis:
+                  allowed_classes: Optional[set[str]] = None, roi_store: Any = None,
+                  analysis_date: Optional[dt.date] = None, rules: Optional[val.Rules] = None) -> Analysis:
     """One uploaded image -> ONE screenshot entry, through the same steps as a video screenshot: pavement ROI of this
-    picture (backend/service/roi.py), ``detect_picture`` (existing detector, filters, shadow rejection, ROI filter),
-    the same status rules and the same 11-column entry."""
+    picture (backend/service/roi.py), the same detector, validation rules, outcomes and 11-column entry. A damaged
+    or blank image is refused (HTTP 422): nothing is stored for it."""
     t0 = time.perf_counter()
     name = Path(original_name or image.name).name
-    at, tnote = capture_time(capture)
+    at, tnote = capture_time(capture, analysis_date)
     data = image.read_bytes()
     img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if data else None
     if img is None:
@@ -347,15 +413,20 @@ def analyse_image(image: Path, original_name: str, capture: str, *, engine: Any,
     store_key, cart_id, store_name, store_source = resolve_store(export_settings, store_id, cam)
     assigned = store_key != dc.UNASSIGNED
     t1 = time.perf_counter()
+    bad = integrity_problem(img)
+    if bad:
+        raise AnalysisError(f"The image cannot be analysed: {bad}.")
     vroi = service_roi.resolve({1: img}, cam, settings, roi_store)
+    if vroi.camera_id and not cam:
+        cam = vroi.camera_id
+        store_key, cart_id, store_name, store_source = resolve_store(export_settings, store_id, cam)
+        assigned = store_key != dc.UNASSIGNED
     t2 = time.perf_counter()
-    header = (f"Store: {store_key if assigned else (store_id or 'UNKNOWN')}  Camera: {camera_id or 'UNKNOWN'}",
-              f"Image {name}")
-    check, shot, jpg, infer_ms = detect_picture(
-        engine, img, settings, vroi, cam=cam, idx=1, at=at, time_note=tnote, filename=name, header=header,
-        detect_kw={"source_type": "image", "frame_idx": 0, "video_time_sec": None},
-        shot_base={"video_time_sec": None, "frame_idx": None})
-    del img
+    results, infer_ms = analyse_pictures(engine, {1: img}, settings, vroi, rules)
+    check, shot, jpg = finish_picture(results[1], vroi, settings, cam=cam, idx=1, at=at, time_note=tnote,
+                                      caption=_caption(store_key if assigned else "", cam, None),
+                                      shot_base={"video_time_sec": None, "frame_idx": None})
+    del img, results
     t3 = time.perf_counter()
     sha = hashlib.sha256(data).hexdigest()
     entry = _entry(check, cam, image_entry_name(name, sha), store_name if assigned else "", name, allowed_classes)

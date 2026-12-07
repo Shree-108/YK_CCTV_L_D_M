@@ -19,6 +19,7 @@ from backend.core.settings import merged_settings
 from backend.detection.types import CONFIRMED, REJECTED, Detection
 from backend.service import roi as service_roi
 from backend.service.analysis import analyse_video
+from backend.service.validation import Rules
 from backend.services import garbage_export as ge
 from backend.services import roi_service as rs
 from tests.conftest import needs_v3
@@ -27,6 +28,7 @@ from tests.test_roi_service import FakeEngine, FakeSeg, street
 ROOT = Path(__file__).resolve().parents[1]
 NAME = "20261119_20261119163013_20261119163021_163013.mp4"
 TOP = int(0.35 * 360)                                  # first pavement row of street()
+NO_PEOPLE = Rules(people_check=False)                  # no COCO person model in these unit tests
 
 
 @pytest.fixture(autouse=True)
@@ -38,18 +40,26 @@ def roi_on(monkeypatch):
     rs.set_segmenter(None)
 
 
+def textured(img: np.ndarray, sigma: float = 6.0) -> np.ndarray:
+    """Sensor-noise texture (same on every channel, so grey stays grey) that survives video encoding: the shared
+    street() fixture's faint noise is erased by mp4v and the picture would rightly count as 'no image detail'
+    (backend/sampling/frame_quality.integrity_problem). Real CCTV pictures always carry this texture."""
+    n = np.random.default_rng(3).normal(0, sigma, img.shape[:2])[..., None]
+    return np.clip(img.astype(np.float32) + n, 0, 255).astype(np.uint8)
+
+
 def svc_settings():
     return merged_settings({"roi": service_roi.SERVICE_ROI}, {"roi": {"exclude_people": False}})
 
 
 def run(make_video, tmp_path, boxes, frame=None):
-    img = street() if frame is None else frame
+    img = textured(street()) if frame is None else frame
     video = make_video([img, img, img, img], repeat=10, fps=5.0, name=NAME)
     eng = FakeEngine(boxes)
     exp = ge.Settings(ROOT / "config/store_config.json", Path(tempfile.gettempdir()), Path(tempfile.gettempdir()),
                       False)
     a = analyse_video(video, NAME, "2026-11-19", engine=eng, settings=svc_settings(), export_settings=exp,
-                      workdir=tmp_path / "work")
+                      workdir=tmp_path / "work", rules=NO_PEOPLE)
     return a, eng
 
 
@@ -97,12 +107,12 @@ def test_litter_off_the_pavement_is_excluded_not_counted(make_video, tmp_path):
     a, eng = run(make_video, tmp_path, [(100, 30, 150, 80, 0.9)])        # only on the shop shelves
     assert eng.seen and all(s.shape == (360, 640, 3) for s in eng.seen)   # unchanged full frame to the detector
     assert [e["detectionStatus"] for e in a.entries] == ["clean"] * 4
-    assert all("outside the monitored pavement excluded" in e["remark"] for e in a.entries)
+    assert not any("outside" in e["remark"] for e in a.entries)          # rejected boxes are not reported
     assert all(e["litterClass"] == "" for e in a.entries)
     assert a.roi["applied"] and a.roi["reliable"] and a.roi["polygons"]
     shot = a.screenshots[0]
-    assert shot["outcome"] == "NO_LITTER" and shot["roi"]["dropped_outside"] == 1
-    assert shot["detections"][0]["status"] == "rejected" and shot["detections"][0]["reason"] == "outside_roi"
+    assert shot["outcome"] == "NO_LITTER_DETECTED" and shot["roi"]["dropped_outside"] == 1
+    assert shot["detections"] == [] and shot["rejected"] == {"outside_roi": 1}    # never shown / counted
     assert set(a.originals) == {1, 2, 3, 4} and all(b[:2] == b"\xff\xd8" for b in a.originals.values())
 
 
@@ -118,14 +128,15 @@ def test_same_roi_on_all_four_screenshots(make_video, tmp_path):
     assert len(set(polys)) == 1 and a.roi["frames_used"] == 4
 
 
-def test_no_pavement_needs_review_and_no_full_frame_fallback(make_video, tmp_path):
+def test_no_pavement_is_an_error_not_clean_and_no_full_frame_fallback(make_video, tmp_path):
     rng = np.random.default_rng(1)                 # textured shop interior, no pavement anywhere
     shop = np.clip(np.array((40, 80, 160), np.float32) + rng.normal(0, 8, (360, 640, 3)), 0, 255).astype(np.uint8)
     a, eng = run(make_video, tmp_path, [(100, 30, 150, 80, 0.9)], frame=shop)
     assert eng.seen == []                                                  # the detector never ran on the full frame
     assert [e["detectionStatus"] for e in a.entries] == ["view_blocked"] * 4
-    assert all("needs review" in e["remark"] for e in a.entries)
-    assert all(s["outcome"] == "NEEDS_REVIEW" for s in a.screenshots)
+    assert all("monitored pavement not determined" in e["remark"] for e in a.entries)
+    assert all(s["outcome"] == "ERROR" and s["error_type"] == "no_monitored_pavement" for s in a.screenshots)
+    assert not any("review" in e["remark"] or "possible" in e["remark"] for e in a.entries)
     assert a.roi["applied"] is False and a.roi["reliable"] is False
 
 
@@ -136,7 +147,8 @@ def run_image(tmp_path, boxes, frame=None, capture="2026-12-01T09:00:00"):
     eng = FakeEngine(boxes)
     exp = ge.Settings(ROOT / "config/store_config.json", Path(tempfile.gettempdir()), Path(tempfile.gettempdir()),
                       False)
-    return analyse_image(p, "street.jpg", capture, engine=eng, settings=svc_settings(), export_settings=exp), eng
+    return analyse_image(p, "street.jpg", capture, engine=eng, settings=svc_settings(), export_settings=exp,
+                         rules=NO_PEOPLE), eng
 
 
 def test_image_gets_the_same_pavement_roi_and_validation(tmp_path):
@@ -145,21 +157,21 @@ def test_image_gets_the_same_pavement_roi_and_validation(tmp_path):
     assert a.kind == "image" and len(a.entries) == 1 and eng.seen and eng.seen[0].shape == (360, 640, 3)
     (e,) = a.entries
     assert e["detectionStatus"] == "litter_detected" and e["remark"].startswith("1 litter object")
-    assert "outside the monitored pavement excluded" in e["remark"]
+    assert "outside" not in e["remark"]
     assert a.roi["applied"] and a.roi["reliable"] and a.roi["polygons"] and a.roi["frames_used"] == 1
     shot = a.screenshots[0]
     assert shot["outcome"] == "LITTER_DETECTED" and shot["roi"]["dropped_outside"] == 1
-    assert sorted(d["status"] for d in shot["detections"]) == ["confirmed", "rejected"]
+    assert [d["status"] for d in shot["detections"]] == ["confirmed"] and shot["rejected"] == {"outside_roi": 1}
     assert set(a.images) == {1} and set(a.originals) == {1}
     assert a.store_key == "cart_50" and a.cart_id == "50" and a.store_source == "default"
 
 
-def test_image_without_pavement_needs_review(tmp_path):
+def test_image_without_pavement_is_an_error(tmp_path):
     rng = np.random.default_rng(1)
     shop = np.clip(np.array((40, 80, 160), np.float32) + rng.normal(0, 8, (360, 640, 3)), 0, 255).astype(np.uint8)
     a, eng = run_image(tmp_path, [(100, 30, 150, 80, 0.9)], frame=shop)
     assert eng.seen == [] and a.entries[0]["detectionStatus"] == "view_blocked"
-    assert "needs review" in a.entries[0]["remark"] and a.screenshots[0]["outcome"] == "NEEDS_REVIEW"
+    assert "monitored pavement not determined" in a.entries[0]["remark"] and a.screenshots[0]["outcome"] == "ERROR"
 
 
 def test_kill_switch_restores_full_frame(make_video, tmp_path, monkeypatch):
@@ -181,12 +193,13 @@ def test_service_stores_originals_and_roi_json(make_video, monkeypatch):
     monkeypatch.setattr(appmod, "_load_env", lambda: None)
     monkeypatch.setenv("LDM_S3_PREFIX", "roi_test/")
     monkeypatch.setenv("LDM_SETTINGS_JSON", json.dumps({"roi": {"exclude_people": False}}))
+    monkeypatch.setenv("LDM_VALIDATION_JSON", json.dumps({"people_check": False}))
     monkeypatch.setattr(appmod, "_service", None)
     s = appmod.service()
     eng = FakeEngine([(100, 30, 150, 80, 0.9), (100, 250, 150, 300, 0.9)])
     eng.class_names = ["plastic_bag"]
     s._s3, s.engine, s.classes = FakeS3(), eng, None
-    img = street()
+    img = textured(street())
     video = make_video([img, cv2.flip(img, 1), img, img], repeat=10, fps=5.0, name=NAME)
     with TestClient(appmod.create_app()) as client, open(video, "rb") as f:
         r = client.post("/api/sampled/media", data={"auto_analyze": "true"},
@@ -209,6 +222,6 @@ def test_service_stores_originals_and_roi_json(make_video, monkeypatch):
         # confirmed litter only from the pavement; the shelf box is excluded everywhere
         assert all(f["outcome"] == "LITTER_DETECTED" and f["counts"]["confirmed"] == 1 for f in j["frames"])
         csv = s._s3.objs[f"{folder}2026_11_19.csv"].decode()
-        assert csv.count("1 litter object") == 4 and csv.count("outside the monitored pavement excluded") == 4
+        assert csv.count("1 litter object") == 4 and "outside the monitored pavement" not in csv
         h = client.get("/api/v1/health").json()
         assert h["roi"]["enabled"] and h["roi"]["mode"] == "filter"

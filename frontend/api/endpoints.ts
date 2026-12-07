@@ -107,22 +107,17 @@ export const Api = {
   // four-screenshot video analysis
   sampledUpload: (form: FormData) => api<SampledMedia>('/api/sampled/media', { form }),
   /** Zero-click: upload + automatic analysis in one request (the server returns the job it created). */
-  sampledAutoUpload: (file: File, defaults: { camera_id?: string; store_id?: string; recording_start?: string }) => {
+  // only the file: the server resolves the store (config default_store) and assigns the analysis date (IST)
+  sampledAutoUpload: (file: File) => {
     const form = new FormData()
     form.append('file', file)
     form.append('auto_analyze', 'true')
-    if (defaults.camera_id) form.append('camera_id', defaults.camera_id)
-    if (defaults.store_id) form.append('store_id', defaults.store_id)
-    if (defaults.recording_start) form.append('recording_start', defaults.recording_start)
     return api<SampledAutoUpload>('/api/sampled/media', { form })
   },
   /** Image Analysis: one image + its capture date -> a one-screenshot job (same job view / polling as a video). */
-  imageAnalyze: (file: File, fields: { capture_date: string; camera_id?: string; store_id?: string }) => {
+  imageAnalyze: (file: File) => {
     const form = new FormData()
     form.append('file', file)
-    form.append('capture_date', fields.capture_date)
-    if (fields.camera_id) form.append('camera_id', fields.camera_id)
-    if (fields.store_id) form.append('store_id', fields.store_id)
     return api<SampledAutoUpload>('/api/images', { form })
   },
   sampledMedia: (id: string) => api<SampledMedia>(`/api/sampled/media/${encodeURIComponent(id)}`),

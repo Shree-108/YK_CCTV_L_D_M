@@ -98,13 +98,11 @@ export function stepIndex(l: Lifecycle | undefined, lastActive?: Lifecycle): num
 }
 
 // ---------------------------------------------------------------- results
+// Two results only (owner brief 2026-12-06); ERROR = nothing could be analysed (operational problem, never clean).
 const OVERALL: Record<string, { text: string; tone: 'ok' | 'warn' | 'crit' | 'neutral' }> = {
-  LITTER_OBSERVED: { text: 'Litter detected', tone: 'crit' },
-  // never "clean": the model can miss litter
-  NO_LITTER_OBSERVED: { text: 'No litter detected by the model', tone: 'neutral' },
-  NEEDS_REVIEW: { text: 'Needs review: monitored pavement not determined or not visible', tone: 'warn' },
-  INCOMPLETE_LITTER_OBSERVED: { text: 'Litter detected (incomplete analysis)', tone: 'crit' },
-  INCOMPLETE_NO_LITTER_IN_ANALYSED_SCREENSHOTS: { text: 'Incomplete: no litter detected in the readable screenshots', tone: 'warn' },
+  LITTER_DETECTED: { text: 'LITTER DETECTED', tone: 'crit' },
+  NO_LITTER_DETECTED: { text: 'NO LITTER DETECTED — CLEAN', tone: 'ok' },
+  ERROR: { text: 'NOT ANALYSED — operational error', tone: 'warn' },
   FAILED: { text: 'FAILED', tone: 'crit' },
 }
 
@@ -116,15 +114,14 @@ export interface FrameLike {
   detections: DetLike[]; sampling_note?: string | null; error?: string | null
 }
 
-/** What one screenshot card shows: litter detected with high confidence (class, confidence, severity) and the count. */
+/** What one screenshot card shows: the validated litter objects (class, confidence) and the count. */
 export function screenshotFacts(f: FrameLike) {
   const confirmed = f.detections.filter((d) => d.status === 'confirmed').sort((a, b) => b.confidence - a.confidence)
   return {
     count: confirmed.length,
-    items: confirmed.map((d) => ({ cls: d.class, confidence: d.confidence, severity: d.severity ?? null, object: d.object_id ?? null })),
-    possible: f.detections.filter((d) => d.status === 'candidate').length,
+    items: confirmed.map((d) => ({ cls: d.class, confidence: d.confidence })),
     adjusted: !!f.sampling_note,
-    analysed: f.outcome === 'LITTER_DETECTED' || f.outcome === 'NO_LITTER',
+    analysed: f.outcome === 'LITTER_DETECTED' || f.outcome === 'NO_LITTER_DETECTED',
   }
 }
 

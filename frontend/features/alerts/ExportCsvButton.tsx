@@ -2,9 +2,9 @@
 
 // CSV export (alerts / detections). Downloads through fetch so a failure becomes a short message instead of the
 // server's JSON.
-// ``document``: the Results page's one Export CSV button - the cumulative screenshot history in the 11-column
-// store/day document schema (GET /api/results/document.csv, the same serializer as the Video Analysis
-// "Download CSV"). What the report could not fill is shown as a warning after the download.
+// ``document``: the Results page's one Export CSV button - the six-column report (store_id, camera_id, timestamp,
+// litter_class, confidence_score, detection_status) of every stored analysis, with the page's filters in ``query``
+// (GET /api/results/document.csv, the same serializer as each analysis' report.csv).
 // Pages that do not pass ``document`` render exactly the button they always had.
 import { useState } from 'react'
 import { Download, type LucideIcon } from 'lucide-react'
@@ -25,12 +25,12 @@ export function ExportCsvButton({ table, query, label = 'Export CSV', icon = Dow
   const [busy, setBusy] = useState(false)
   return (
     <Button icon={icon} loading={busy}
-      title={document ? 'Download every screenshot check in the Results history (11-column document format)' : `Download ${table} as CSV`}
+      title={document ? 'Download the CSV report: store_id, camera_id, timestamp, litter_class, confidence_score, detection_status' : `Download ${table} as CSV`}
       onClick={async () => {
         setBusy(true)
         try {
           if (document) {
-            const missing = reportMissing(await downloadFile('/api/results/document.csv', 'results.csv', true))
+            const missing = reportMissing(await downloadFile(`${'/api/results/document.csv'}${query ? `?${query}` : ''}`, 'litter_report.csv', true))
             if (missing.length) toast({ tone: 'warn', title: 'CSV exported: some information is missing', body: missing.join(' • ') })
           }
           else await downloadFile(`/api/export/${table}.csv${query ? `?${query}` : ''}`, `${table}_${stamp()}.csv`)

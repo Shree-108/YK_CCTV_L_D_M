@@ -12,15 +12,10 @@ import { Badge, Button, Segmented, type Tone } from '../../components/ui/primiti
 import { EmptyState, ErrorState, LoadingState } from '../../components/ui/states'
 import { RegionOverlay } from '../../components/vision/Overlay'
 import { litterName } from '../detection/common'
+import { OUTCOME_INFO } from '../../api/ldm'
 
-export const OUTCOME: Record<FrameOutcome, { label: string; tone: Tone; hint: string }> = {
-  LITTER_DETECTED: { label: 'Litter detected', tone: 'crit', hint: 'Litter detected with high confidence on the screenshot.' },
-  // never "clean": the model can miss litter
-  NO_LITTER: { label: 'No litter detected by the model', tone: 'neutral', hint: 'Analysed: the model detected no litter with high confidence.' },
-  NEEDS_REVIEW: { label: 'Needs review', tone: 'warn', hint: 'Not reported as clean: the monitored pavement could not be determined reliably or was not visible.' },
-  UNREADABLE: { label: 'Unreadable', tone: 'neutral', hint: 'Not analysed: the decoded picture was corrupted or blank.' },
-  FAILED: { label: 'FAILED', tone: 'crit', hint: 'Processing failed for this screenshot.' },
-}
+// the two results of a screenshot, plus the operational error (labels shared with frontend/api/ldm.ts)
+export const OUTCOME: Record<FrameOutcome, { label: string; tone: Tone; hint: string }> = OUTCOME_INFO
 
 export const STATE: Record<SampledState, { label: string; tone: Tone }> = {
   queued: { label: 'Queued', tone: 'neutral' }, running: { label: 'Processing', tone: 'warn' },
@@ -83,7 +78,7 @@ export function FrameCard({ frame, compact }: { frame: SampledFrame; compact?: b
             <CircleSlash className="size-5" aria-hidden />{frame.status === 'planned' ? 'Not extracted yet' : 'No picture'}
           </div>
         )}
-        {src && view === 'original' && frame.roi?.applied && <RegionOverlay regions={frame.roi.polygons} width={frame.image_size?.[0]} height={frame.image_size?.[1]} needsReview={frame.roi.needs_review} />}
+        {src && view === 'original' && frame.roi?.applied && <RegionOverlay regions={frame.roi.polygons} width={frame.image_size?.[0]} height={frame.image_size?.[1]} />}
         <span className="absolute left-2 top-2 rounded-md bg-black/70 px-1.5 py-0.5 font-mono text-[11px] text-white">#{frame.idx} · {frame.video_timestamp.slice(0, 8)}</span>
         {o && <Badge tone={o.tone} dot className="absolute right-2 top-2 bg-black/70 backdrop-blur">{o.label}</Badge>}
       </div>
@@ -111,7 +106,7 @@ export function FrameCard({ frame, compact }: { frame: SampledFrame; compact?: b
             ))}
           </ul>
         )}
-        {(frame.error || (o && frame.outcome !== 'LITTER_DETECTED' && frame.outcome !== 'NO_LITTER')) && (
+        {(frame.error || (o && frame.outcome === 'ERROR')) && (
           <p className="flex gap-1.5 text-[12px] text-fg-3"><AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden />{frame.error ?? o?.hint}</p>
         )}
       </div>

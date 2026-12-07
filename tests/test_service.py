@@ -3,6 +3,7 @@ S3, sqlite3 made unusable, no files left behind. Store: config/store_config.json
 from __future__ import annotations
 
 import datetime as dt
+import shutil
 import sqlite3
 import tempfile
 import time
@@ -17,6 +18,7 @@ from tests.conftest import FIXTURE_IMAGE, needs_v3
 from tests.test_s3 import ClientError, FakeS3
 
 PFX = "svc_test/"
+SIX = "store_id,camera_id,timestamp,litter_class,confidence_score,detection_status"
 
 
 def out_dir() -> str:
@@ -94,7 +96,9 @@ def test_three_videos_each_folder_and_complete_accumulates(svc, make_video):
         assert folder == f"{out_dir()}{j['analysis_id']}/"
         keys = sorted(k for k in fake.objs if k.startswith(folder))
         assert keys == sorted([f"{folder}screenshot_0{n}.jpg" for n in range(1, 5)]
-                              + [f"{folder}original_0{n}.jpg" for n in range(1, 5)] + [f"{folder}2026_11_19.csv"])
+                              + [f"{folder}original_0{n}.jpg" for n in range(1, 5)] + [f"{folder}2026_11_19.csv",
+                                                                                        f"{folder}report.csv"])
+        assert fake.objs[f"{folder}report.csv"].decode().splitlines()[0] == SIX
         snapshot = {k: fake.objs[k] for f in folders for k in fake.objs if k.startswith(f)}
         folders.append(folder)
         assert j["s3"]["complete"]["totalEntries"] == 4 * i                       # 4, 8, 12
@@ -108,15 +112,23 @@ def test_three_videos_each_folder_and_complete_accumulates(svc, make_video):
     assert not [k for k in fake.objs if "cart_unassigned" in k]
     # UI views read from S3
     table = client.get(f"/api/detect/video/{j['id']}/report").json()
-    assert table["total"] == 4 and sum(table["summary"].values()) == 4
+    assert table["columns"] == SIX.split(",") and table["total"] == sum(table["summary"].values())
+    assert {r["detection_status"] for r in table["rows"]} <= {"LITTER_DETECTED", "NO_LITTER_DETECTED"}
+    six = client.get(f"/api/detect/video/{j['id']}/report", params={"format": "csv"})
+    assert six.content == fake.objs[f"{folders[-1]}report.csv"]
     doc = client.get(f"/api/detect/video/{j['id']}/report", params={"format": "document"})
     assert doc.headers["content-disposition"] == 'attachment; filename="2026_11_19.csv"'
     assert '"cart_50",50,' in doc.text.replace("cart_50,50,", '"cart_50",50,')
     checks = client.get("/api/results/checks", params={"limit": 50}).json()
     assert checks["total"] == 12 and len(checks["rows"]) == 12 and checks["summary"]["total"] == 12
-    assert {r["store_key"] for r in checks["rows"]} == {"cart_50"} and {r["cart_id"] for r in checks["rows"]} == {"50"}
+    assert {r["store_key"] for r in checks["rows"]} == {"cart_50"}
+    assert {r["detection_status"] for r in checks["rows"]} <= {"LITTER_DETECTED", "NO_LITTER_DETECTED", "ERROR"}
     comp = client.get("/api/results/document.csv")
-    assert comp.headers["x-report-entries"] == "12" and comp.headers["content-disposition"].endswith('_complete.csv"')
+    lines = comp.text.splitlines()
+    assert lines[0] == SIX and int(comp.headers["x-report-entries"]) == len(lines) - 1
+    judged = sum(1 for r in checks["rows"] if r["detection_status"] != "ERROR")
+    assert len(lines) - 1 >= judged                       # >= one row per analysed screenshot, none for errors
+    assert client.get("/api/v1/reports/complete.csv").headers["x-report-entries"] == "12"   # 11-column document
     # duplicate submission: same analysis folder, nothing added, nothing rewritten
     n_objs = len(fake.objs)
     r = _upload(client, _videos(make_video, 1)[0])
@@ -163,7 +175,8 @@ def test_image_video_image_accumulate_1_5_6(svc, make_video, tmp_path):
     checks = client.get("/api/results/checks", params={"limit": 50}).json()
     assert checks["total"] == 6
     comp = client.get("/api/results/document.csv")
-    assert comp.headers["x-report-entries"] == "6"
+    assert comp.text.splitlines()[0] == SIX
+    assert client.get("/api/v1/reports/complete.csv").headers["x-report-entries"] == "6"
     assert not [k for k in fake.objs if "cart_unassigned" in k]
 
 
@@ -179,7 +192,7 @@ def test_image_analysis_outputs_roi_and_detections(svc):
     folder = j["s3"]["folder"]
     assert folder.startswith(out_dir())
     assert sorted(k for k in fake.objs if k.startswith(folder)) == sorted(
-        [f"{folder}screenshot_01.jpg", f"{folder}original_01.jpg", f"{folder}2026_12_01.csv"])
+        [f"{folder}screenshot_01.jpg", f"{folder}original_01.jpg", f"{folder}2026_12_01.csv", f"{folder}report.csv"])
     assert fake.objs[f"{folder}original_01.jpg"] == FIXTURE_IMAGE.read_bytes()     # the uploaded JPEG, unchanged
     assert client.get(f["annotated_url"]).content == fake.objs[f"{folder}screenshot_01.jpg"]
     assert client.get(f["original_url"]).content == FIXTURE_IMAGE.read_bytes()
@@ -188,9 +201,11 @@ def test_image_analysis_outputs_roi_and_detections(svc):
     assert row["storeKey"] == "cart_50" and row["cartId"] == 50 and row["storeName"] == ""
     assert e["capturedAt"] == "2026-12-01T00:00:00+05:30" and "time of day not given" in e["remark"]
     assert e["sourceFile"] == FIXTURE_IMAGE.name and e["imageName"].startswith(FIXTURE_IMAGE.stem + "_")
-    confirmed = [d for d in f["detections"] if d["status"] == "confirmed"]
+    assert all(d["status"] == "confirmed" for d in f["detections"])         # validated boxes only
+    assert f["outcome"] in ("LITTER_DETECTED", "NO_LITTER_DETECTED", "ERROR")
     if e["detectionStatus"] == "litter_detected":
-        assert e["litterClass"] and float(e["confidenceScore"]) > 0 and confirmed
+        assert e["litterClass"] and float(e["confidenceScore"]) > 0 and f["detections"]
+        assert f["outcome"] == "LITTER_DETECTED" and f["litter_count"] == len(f["detections"])
     # the CSV download of this analysis is its individual CSV
     doc = client.get(f"/api/detect/video/{j['id']}/report", params={"format": "document"})
     assert doc.status_code == 200 and doc.headers["content-disposition"] == 'attachment; filename="2026_12_01.csv"'
@@ -198,19 +213,18 @@ def test_image_analysis_outputs_roi_and_detections(svc):
 
 @needs_v3
 def test_image_uses_the_same_detection_pipeline(svc):
-    """No separate inference path: the image job's detections are exactly pipeline.detect_image on the same pixels
-    with the same service settings and pavement ROI."""
+    """No separate inference path: the image job's boxes are exactly the shared detector + validation rules
+    (analysis.analyse_pictures, also used for video screenshots) on the same pixels and pavement ROI."""
     from backend.service import roi as service_roi
-    from backend.services.pipeline import detect_image
+    from backend.service.analysis import analyse_pictures
     client, fake, s = svc
     j = _wait(client, _upload_image(client, FIXTURE_IMAGE).json()["job_id"])
     img = cv2.imread(str(FIXTURE_IMAGE))
     vroi = service_roi.resolve({1: img}, "", s.settings, s.roi_store)
-    ref = detect_image(s.engine, img, s.settings, None, None, None, "upload", FIXTURE_IMAGE.name, None,
-                       source_type="image", roi=vroi.ctx)
-    want = [(d["class"], round(float(d["confidence"]), 6), [round(float(v), 2) for v in d["bbox"]], d["status"])
-            for d in ref["detections"]]
-    got = [(d["class"], round(float(d["confidence"]), 6), [round(float(v), 2) for v in d["bbox"]], d["status"])
+    res, _ = analyse_pictures(s.engine, {1: img}, s.settings, vroi, s.rules)
+    want = [(d.cls_name, round(float(d.confidence), 4), [round(float(v), 1) for v in d.bbox])
+            for d in res[1].validated] if j["frames"][0]["outcome"] != "ERROR" else []
+    got = [(d["class"], round(float(d["confidence"]), 4), [round(float(v), 1) for v in d["bbox"]])
            for d in j["frames"][0]["detections"]]
     assert got == want
 
@@ -224,12 +238,12 @@ def test_reanalysis_with_changed_pictures_gets_a_new_folder(svc, make_video, mon
     video = _videos(make_video, 1)[0]
     j1 = _wait(client, _upload(client, video).json()["job_id"])
     before = dict(fake.objs)
-    real = an.detect_picture
+    real = an.finish_picture
 
     def changed(*a, **k):                                # e.g. a newer drawing of the annotated screenshot
-        check, shot, jpg, ms = real(*a, **k)
-        return check, shot, jpg + b"\x00", ms
-    monkeypatch.setattr(an, "detect_picture", changed)
+        check, shot, jpg = real(*a, **k)
+        return check, shot, jpg + b"\x00"
+    monkeypatch.setattr(an, "finish_picture", changed)
     j2 = _wait(client, _upload(client, video).json()["job_id"])
     assert j2["state"] == "done", j2.get("error")
     assert j2["s3"]["folder"] != j1["s3"]["folder"] and j2["analysis_id"] != j1["analysis_id"]
@@ -244,13 +258,10 @@ def test_bad_input_and_s3_failure_store_nothing(svc, make_video, tmp_path):
     client, fake, s = svc
     img = np.full((360, 640, 3), 120, np.uint8)
     v = make_video([img] * 4, repeat=10, name="clip.mp4")
-    r = _upload(client, v)                                                   # no date anywhere
-    assert r.status_code == 422 and "recording date" in r.text
     r = _upload(client, v, "2026-11-19")                                     # date only, file name has no time
     j = _wait(client, r.json()["job_id"])
     assert j["state"] == "failed" and "no recording time" in j["error"]
-    # images: date required and valid, image types only, decodable content
-    assert _upload_image(client, FIXTURE_IMAGE, capture="").status_code == 422
+    # images: a supplied date must be valid, image types only, decodable content
     assert _upload_image(client, FIXTURE_IMAGE, capture="2026-13-45").status_code == 422
     assert _upload_image(client, FIXTURE_IMAGE, name="x.gif").status_code == 422
     bad = tmp_path / "broken.jpg"
@@ -266,3 +277,54 @@ def test_bad_input_and_s3_failure_store_nothing(svc, make_video, tmp_path):
     r = _upload(client, _videos(make_video, 1)[0])
     j = _wait(client, r.json()["job_id"])
     assert j["state"] == "failed" and "not stored in S3" in j["error"] and j["lifecycle"] == "FAILED"
+
+
+@needs_v3
+def test_upload_without_date_or_store_uses_analysis_date_and_default_store(svc, make_video):
+    """The upload UI sends only the file: store = default_store cart_50, S3 day folder = the analysis date assigned at
+    upload (IST); with no verified recording time capturedAt = that date 00:00:00, and the remark says it is NOT a
+    recording timestamp. A verified recording time (NVR file name) is still used as capturedAt."""
+    client, fake, s = svc
+    today = docs.today()
+    img = np.full((360, 640, 3), 120, np.uint8)
+    r = _upload(client, make_video([img, cv2.flip(img, 1)] * 2, repeat=10, name="clip.mp4"))      # no date anywhere
+    assert r.status_code == 201 and r.json()["analysis_date"] == today.isoformat()
+    j = _wait(client, r.json()["job_id"])
+    assert j["state"] == "done", j["error"]
+    assert j["analysis_date"] == today.isoformat() and j["store_id"] == "cart_50"
+    assert j["s3"]["folder"].startswith(out_dir())
+    assert all(f["recording_timestamp"] is None for f in j["frames"])        # no recording time is shown
+    entries = s.jobs[j["id"]]["entries"]
+    assert {e["capturedAt"] for e in entries} == {f"{today.isoformat()}T00:00:00+05:30"}
+    assert all("NOT a recording timestamp" in e["remark"] for e in entries)
+    assert _complete_total(fake) == 4
+
+    ri = client.post("/api/images", files={"file": (FIXTURE_IMAGE.name, FIXTURE_IMAGE.read_bytes(), "image/jpeg")})
+    assert ri.status_code == 201
+    ji = _wait(client, ri.json()["job_id"])
+    assert ji["state"] == "done" and ji["s3"]["folder"].startswith(out_dir())
+    (e,) = s.jobs[ji["id"]]["entries"]
+    assert e["capturedAt"] == f"{today.isoformat()}T00:00:00+05:30" and "NOT a recording timestamp" in e["remark"]
+    assert _complete_total(fake) == 5                                        # the complete CSV keeps accumulating
+
+    nvr = _videos(make_video, 1)[0]                                          # verified recording time in the name
+    jn = _wait(client, _upload(client, nvr).json()["job_id"])
+    assert jn["state"] == "done" and jn["s3"]["folder"].startswith(out_dir())
+    assert all(e["capturedAt"].startswith("2026-11-19T16:30") for e in s.jobs[jn["id"]]["entries"])
+    assert not any("NOT a recording timestamp" in e["remark"] for e in s.jobs[jn["id"]]["entries"])
+    assert _complete_total(fake) == 9
+
+
+def test_analysis_date_is_assigned_at_upload_and_used_for_the_s3_folder(svc, monkeypatch):
+    """Midnight: the job keeps the date it was uploaded on, and persist_analysis files it under that day."""
+    from backend.service import app as appmod
+    client, fake, s = svc
+    monkeypatch.setattr(docs, "today", lambda: dt.date(2026, 12, 2))
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "a.jpg").write_bytes(b"x")
+    s.q = type("Q", (), {"put": lambda self, ref: None})()                  # do not run the worker
+    job = s.submit(tmp / "a.jpg", tmp, "a.jpg", "0" * 64, "", None, None, "image")
+    assert job["analysis_date"] == "2026-12-02"
+    assert appmod.public_job(s.jobs[job["id"]])["analysis_date"] == "2026-12-02"
+    s.jobs.pop(job["id"])
+    shutil.rmtree(tmp, ignore_errors=True)

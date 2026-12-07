@@ -1,6 +1,13 @@
-import { redirect } from 'next/navigation'
+import { Suspense } from 'react'
+import Feature from '@/frontend/features/ldm/DashboardPage'
 
-// The database-free S3 app has no overview dashboard: the start page is Video Analysis.
+export const metadata = { title: 'Dashboard' }
+
+// Start page: the dashboard of validated results (owner brief 2026-12-06).
 export default function Page() {
-  redirect('/detect/video')
+  return (
+    <Suspense>
+      <Feature />
+    </Suspense>
+  )
 }

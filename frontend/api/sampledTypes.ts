@@ -7,9 +7,9 @@ export type SampledDetection = Detection & { severity?: 'HIGH' | 'MEDIUM' | 'LOW
 
 export type SampledState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'interrupted'
 export type SampledStage = 'received' | 'validating' | 'sampling' | 'analysing' | 'generating_images' | 'generating_csv' | 'completed'
-/** NO_LITTER = the model detected no litter on the screenshot (shown as "No litter detected by the model", never "clean"). */
-/** NEEDS_REVIEW = the monitored pavement could not be determined reliably or was not visible: never reported clean. */
-export type FrameOutcome = 'LITTER_DETECTED' | 'NO_LITTER' | 'NEEDS_REVIEW' | 'UNREADABLE' | 'FAILED'
+/** The two results of an analysed screenshot, plus ERROR: an operational problem (corrupted picture, no monitored
+ *  pavement determined) - not analysed, reported separately and never counted as clean. */
+export type FrameOutcome = 'LITTER_DETECTED' | 'NO_LITTER_DETECTED' | 'ERROR'
 
 export interface SampledMedia {
   id: string
@@ -31,6 +31,7 @@ export interface SampledAutoUpload extends Partial<SampledMedia> {
   job_id: string
   job_state: SampledState
   duplicate_of_active: boolean
+  analysis_date?: string
 }
 
 export interface SampledFrame {
@@ -43,44 +44,43 @@ export interface SampledFrame {
   outcome: FrameOutcome | null
   detection_count: number
   error: string | null
+  /** corrupted_frame | unreadable_frame | no_monitored_pavement | roi_unreliable | pavement_obstructed */
+  error_type?: string | null
+  /** validated litter objects on this screenshot */
+  litter_count?: number
   original_url: string | null
   annotated_url: string | null
-  proposal_url: string | null
+  proposal_url?: string | null
   detections: SampledDetection[]
-  counts: { confirmed: number; candidate: number; weak: number; rejected: number; raw: number } | null
-  by_class: Record<string, number>
-  alert_ids: number[]
-  inference_ms: number | null
+  counts: { confirmed: number } | null
+  by_class?: Record<string, number>
+  alert_ids?: number[]
+  inference_ms?: number | null
   image_size: [number, number] | null
   /** monitored region of this screenshot (polygons drawn as a browser overlay) */
   roi?: import('./types').RoiBlock | null
-  planned_frame_idx: number | null
-  sampling_note: string | null
+  planned_frame_idx?: number | null
+  sampling_note?: string | null
   download_original_url: string | null
   download_annotated_url: string | null
   diagnostic_url?: string | null
 }
 
-/** analysis_summary.csv / .json of a job (backend/sampling/detection_report.py SUMMARY_FIELDS). */
+/** Binary result of one analysis (backend/service/app.py job_summary): LITTER_DETECTED when a screenshot has
+ *  validated litter, NO_LITTER_DETECTED when the judged screenshots are clean, ERROR when none could be judged. */
 export interface SampledReportSummary {
-  job_id: string
-  video_filename: string
-  analysis_started_at: string
-  analysis_completed_at: string
-  processing_duration_seconds: number | ''
+  overall_analysis_status: 'LITTER_DETECTED' | 'NO_LITTER_DETECTED' | 'ERROR' | 'FAILED' | ''
+  detection_status: string
+  total_objects_detected: number
+  litter_count: number
+  class_counts: Record<string, number>
   screenshots_planned: number
   screenshots_analysed: number
-  screenshots_failed: number
-  sampling_adjustments: number
-  total_objects_detected: number
-  unique_objects_estimated: number
-  total_high_severity: number
-  total_medium_severity: number
-  total_low_severity: number
-  possible_litter_objects: number
-  alerts_created: number
-  overall_analysis_status: string
-  review_required: 'TRUE' | 'FALSE'
+  screenshots_litter: number
+  screenshots_clean: number
+  screenshots_error: number
+  errors: { idx: number; error_type: string | null; error: string | null }[]
+  processing_duration_seconds: number | ''
   note: string
 }
 
@@ -112,9 +112,13 @@ export interface SampledJob {
   mode: 'manual' | 'auto'
   /** S3 app: "image" = one analysed image (one screenshot), else a four-screenshot video analysis */
   kind?: 'video' | 'image'
+  /** Analysis date (YYYY-MM-DD, Asia/Kolkata) assigned when the upload arrived: the S3 day folder. Not a recording time. */
+  analysis_date?: string | null
+  /** S3 app: the analysis id (= its S3 folder); image URLs use it */
+  analysis_id?: string | null
   sampling: 'random_quarters' | 'fixed_pct'
   lifecycle: Lifecycle
-  reports: { detection_csv: string; summary_csv: string; summary_json: string } | null
+  reports: { report_csv: string; detection_csv: string; document_csv: string; summary_json: string } | null
   /** standard-format outputs (`<...>_detections.csv`, `<...>_summary.csv`, metadata) of the job */
   standard_outputs?: AnalysisInfo | null
   identity?: Identity | null

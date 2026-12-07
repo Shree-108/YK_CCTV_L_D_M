@@ -1,77 +1,58 @@
 'use client'
 
-// Video Analysis results in the dashboard import schema (backend/services/dashboard_rows.py via
-// GET /api/detect/video/{job_id}/report). The one "Download CSV" button gets this analysis' four screenshot records
-// in the 11-column store/day document schema (format=document, backend/services/report_document.py - the same
-// serializer as the Results page's Export CSV).
-// Default: one row per screenshot; the toggle switches to one row per detected object. All rows are paged.
+// The CSV report of one analysis (GET /api/detect/video/{job_id}/report?format=csv; also report.csv in its S3 folder):
+// exactly store_id, camera_id, timestamp, litter_class, confidence_score, detection_status. One row per validated
+// litter object, one NO_LITTER_DETECTED row (empty class and score) per clean screenshot; screenshots that could not
+// be analysed have no row (they are shown as errors on the screenshot cards). One "Download CSV" button.
 import { useState } from 'react'
 import { Download, FileText } from 'lucide-react'
-import { downloadFile, reportMissing, url } from '../../api/client'
-import { Api, videoDashboardReportPath } from '../../api/endpoints'
-import type { DashboardRow, DashboardStatus } from '../../api/sampledTypes'
+import { api, downloadFile } from '../../api/client'
+import { LdmApi, REPORT_COLUMNS, outcomeInfo } from '../../api/ldm'
 import { useQuery } from '../../hooks/useQuery'
+import { parseCsv } from '../../lib/csv'
+import { className as cls } from '../../lib/format'
 import { useApp } from '../../stores/app'
-import { Badge, Button, Panel, Toggle, type Tone } from '../../components/ui/primitives'
-import { DataTable } from '../../components/ui/table'
-import { EmptyState, ErrorState } from '../../components/ui/states'
-
-const STATUS: Record<DashboardStatus, { tone: Tone; hint: string }> = {
-  litter_detected: { tone: 'crit', hint: 'At least one confirmed litter detection in the screenshot' },
-  clean: { tone: 'ok', hint: 'No confirmed litter (possible litter is listed in the remark)' },
-  view_blocked: { tone: 'warn', hint: 'The screenshot shows no usable view; the reason is in the remark' },
-}
+import { Badge, Button, Panel } from '../../components/ui/primitives'
+import { EmptyState, ErrorState, LoadingState } from '../../components/ui/states'
 
 export function DashboardTable({ jobId }: { jobId: string }) {
   const { toast } = useApp()
-  const [perObject, setPerObject] = useState(false)
   const [busy, setBusy] = useState(false)
-  const q = useQuery(`sampled:dashboard:${jobId}:${perObject ? 'obj' : 'shot'}`, () => Api.videoDashboardReport(jobId, perObject))
+  const path = LdmApi.analysisReportPath(jobId)
+  const q = useQuery(`sampled:report:${jobId}`, () => api<string>(path))
+  const data = typeof q.data === 'string' ? parseCsv(q.data) : null
   const download = async () => {
     setBusy(true)
-    try {
-      const missing = reportMissing(await downloadFile(videoDashboardReportPath(jobId, 'document'), 'analysis.csv', true))
-      if (missing.length) toast({ tone: 'warn', title: 'CSV downloaded: some information is missing', body: missing.join(' • ') })
-    } catch (e) { toast({ tone: 'crit', title: 'Download failed', body: (e as Error).message }) } finally { setBusy(false) }
+    try { await downloadFile(path, `${jobId}_report.csv`, true) } catch (e) { toast({ tone: 'crit', title: 'Download failed', body: (e as Error).message }) } finally { setBusy(false) }
   }
-  const s = q.data?.summary
   return (
-    <Panel title="Results" icon={FileText}
-      subtitle={perObject ? 'One row per detected object (confirmed and possible litter)' : 'One row per screenshot, in the dashboard import format'}
+    <Panel title="CSV report" icon={FileText} subtitle="Validated results only: one row per litter object, one row per clean screenshot"
       actions={<Button size="sm" variant="primary" icon={Download} loading={busy} onClick={download}
-        title="The four screenshot records of this analysis (11-column document format)">Download CSV</Button>}>
-      <div className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <Toggle label="One row per detected object" checked={perObject} onChange={setPerObject} />
-          {s && (
-            <div className="flex flex-wrap gap-1.5 text-[12px]">
-              {(Object.keys(STATUS) as DashboardStatus[]).map((k) => <Badge key={k} tone={STATUS[k].tone}>{k} {s[k]}</Badge>)}
-            </div>
-          )}
-        </div>
-        {q.error && !q.data ? <ErrorState error={q.error} onRetry={q.refetch} compact /> : (
-          <DataTable<DashboardRow> rows={q.data?.rows ?? []} pageSize={25} dense
-            rowKey={(r) => `${r.screenshot}:${r.row_kind}:${r.remark}`}
-            toolbar={<span className="text-[12px] text-fg-3">{q.data ? `${q.data.total} row${q.data.total === 1 ? '' : 's'}` : 'Loading…'}</span>}
-            empty={q.data ? <EmptyState compact title="No rows" /> : <div className="p-3"><div className="skeleton h-24 rounded-md" /></div>}
-            columns={[
-              { key: 'timestamp', header: 'Captured At', sortValue: (r) => r.timestamp, cell: (r) => <span className="whitespace-nowrap font-mono text-[12px]">{r.timestamp}</span> },
-              { key: 'camera_id', header: 'Camera ID', cell: (r) => <span className="whitespace-nowrap font-mono text-[12px]">{r.camera_id}</span> },
-              { key: 'image_name', header: 'Image Name', cell: (r) => r.image_url
-                ? <a href={url(r.image_url)} className="font-mono text-[11.5px] text-info underline-offset-2 hover:underline" title="Download the annotated JPG">{r.image_name}</a>
-                : <span className="font-mono text-[11.5px]">{r.image_name}</span> },
-              { key: 'litter_class', header: 'Litter Class', cell: (r) => <span className="font-mono text-[12px]">{r.litter_class}</span> },
-              { key: 'confidence_score', header: 'Confidence Score', align: 'right', sortValue: (r) => (r.confidence_score ? Number(r.confidence_score) : -1),
-                cell: (r) => <span className="tabular">{r.confidence_score}</span> },
-              { key: 'detection_status', header: 'Detection Status', sortValue: (r) => r.detection_status,
-                cell: (r) => <Badge tone={STATUS[r.detection_status]?.tone ?? 'neutral'} dot title={STATUS[r.detection_status]?.hint}>{r.detection_status}</Badge> },
-              { key: 'remark', header: 'Remark', className: 'min-w-[260px]', cell: (r) => <span className="text-[12px] text-fg-2">{r.remark}</span> },
-              { key: 'store_name', header: 'Store Name', hideable: true, cell: (r) => r.store_name },
-              { key: 'source_file', header: 'Source File', hideable: true, cell: (r) => <span className="break-all font-mono text-[11.5px]">{r.source_file}</span> },
-            ]} />
+        title="store_id, camera_id, timestamp, litter_class, confidence_score, detection_status">Download CSV</Button>}>
+      {q.error && !q.data ? <ErrorState error={q.error} onRetry={q.refetch} compact /> : !data ? <LoadingState rows={3} /> :
+        data.rows.length === 0 ? <EmptyState compact title="No analysed screenshot" body="Every screenshot of this analysis had an operational error, so the report has no rows." /> : (
+          <div className="overflow-x-auto rounded-lg border border-line">
+            <table className="w-full border-collapse text-[12px]">
+              <thead><tr className="border-b border-line bg-panel-2 text-left">
+                {REPORT_COLUMNS.map((c) => <th key={c} className="whitespace-nowrap px-3 py-2 font-mono text-[11px] font-semibold text-fg-3">{c}</th>)}
+              </tr></thead>
+              <tbody>
+                {data.rows.map((r, i) => (
+                  <tr key={i} className="border-b border-line/70 last:border-0">
+                    {REPORT_COLUMNS.map((c) => (
+                      <td key={c} className="whitespace-nowrap px-3 py-2 text-fg-2">
+                        {c === 'detection_status' ? <Badge tone={outcomeInfo(r[c]).tone} dot>{r[c]}</Badge>
+                          : c === 'litter_class' && r[c] ? <span className="capitalize text-fg">{cls(r[c])}</span>
+                          : r[c] ? <span className={c === 'confidence_score' ? 'tabular' : 'font-mono'}>{r[c]}</span>
+                          : <span className="text-fg-3" aria-label="empty">—</span>}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
-        <p className="text-[11.5px] text-fg-3">Empty cells mean no value.</p>
-      </div>
     </Panel>
   )
 }

@@ -22,7 +22,9 @@ from backend.api.routes_lab import router as lab_router
 from backend.api.routes_sampled import router as sampled_router
 from backend.api.routes_results import router as results_router
 from backend.api.routes_auto_roi import router as auto_roi_router
+from backend.api.routes_voice import router as voice_router
 from backend.core.config import AppConfig
+from backend.voice.client import VoiceClient
 from backend.services.state import AppState
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")
@@ -61,6 +63,9 @@ def create_app(cfg: Optional[AppConfig] = None, state: Optional[AppState] = None
     app.include_router(sampled_router)
     app.include_router(results_router)
     app.include_router(auto_roi_router)
+    # Voice Analytics: forwards to the separate VIMS service (backend/voice/); independent of litter detection
+    app.state.voice_client = VoiceClient(cfg)
+    app.include_router(voice_router)
     return app
 
 

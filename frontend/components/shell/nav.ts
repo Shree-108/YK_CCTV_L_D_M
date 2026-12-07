@@ -10,19 +10,20 @@ export interface NavGroup { label: string; items: NavItem[]; hidden?: boolean }
 
 // The sidebar shows the core workflow (Workspace) and System pages. Advanced tools are hidden from the sidebar
 // but remain reachable through the Ctrl+K command palette and in-page links.
-// Database-free S3 app (backend/service/app.py): the sidebar shows exactly Image Analysis, Video Analysis and Results.
-// System Health and the other pages stay in the code (Retired group) but are not shown in the shell; the backend
-// health endpoints (/api/health, /api/v1/health, /api/system/health) remain for deployment checks.
+// Database-free S3 app (backend/service/app.py), owner brief 2026-12-06: the sidebar shows exactly Dashboard, Image
+// Analysis, Video Analysis, Results and Alerts. The other pages stay in the code (Retired group) but are not shown in
+// the shell; the backend health endpoints (/api/health, /api/v1/health, /api/system/health) remain for deployment
+// checks.
 export const NAV: NavGroup[] = [
   { label: 'Workspace', items: [
-    { href: '/detect/image', label: 'Image Analysis', icon: ImageIcon, description: 'Upload a CCTV image and its capture date: it is analysed and stored in S3' },
-    { href: '/detect/video', label: 'Video Analysis', icon: FileVideo, description: 'Upload a CCTV video and its recording date: four screenshots are analysed and stored in S3' },
-    { href: '/checks', label: 'Results', icon: ListChecks, description: 'Every analysed screenshot from S3 and the complete CSV' },
+    { href: '/', label: 'Dashboard', icon: LayoutGrid, description: 'Validated litter results: totals, trends, stores, cameras and recent alerts' },
+    { href: '/detect/image', label: 'Image Analysis', icon: ImageIcon, description: 'Upload a CCTV image: it is analysed and stored in S3' },
+    { href: '/detect/video', label: 'Video Analysis', icon: FileVideo, description: 'Upload a CCTV video: four screenshots are analysed and stored in S3' },
+    { href: '/checks', label: 'Results', icon: ListChecks, description: 'Every analysed screenshot and the CSV report' },
+    { href: '/alerts', label: 'Alerts', icon: AlertTriangle, description: 'Screenshots with validated litter' },
   ] },
   { label: 'Retired', hidden: true, items: [
     { href: '/system', label: 'System Health', icon: Activity, description: 'Backend, model and S3 storage status' },
-    { href: '/', label: 'Overview', icon: LayoutGrid, description: 'Litter events, trends, stores and recent analyses' },
-    { href: '/alerts', label: 'Alerts', icon: AlertTriangle, badge: 'newAlerts', description: 'Detected litter incidents' },
     { href: '/analytics', label: 'Analytics', icon: BarChart3, description: 'Detection trends and distributions' },
     { href: '/settings', label: 'Settings', icon: Settings, description: 'Detection, alerts, appearance, security' },
     { href: '/results', label: 'Results Dashboard', icon: FileBarChart, description: 'Four-screenshot video analyses: summary, CSV, monthly, history' },

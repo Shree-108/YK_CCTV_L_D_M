@@ -43,6 +43,40 @@ def problem(frame: Optional[np.ndarray]) -> Optional[str]:
     return None
 
 
+# ---------------------------------------------------------------------- decode damage (analysis service)
+# Two further kinds of HEVC/H.264 decode damage seen in real NVR exports (2026-12-06, 20261102_180402 export):
+#   colour garbage   a missing reference frame painted as saturated magenta over most of the picture
+#   smear            rows below the last good slice repeated / smeared: the picture has almost no detail left
+# Measured on readable store frames (day, night, indoor, 640x360 to 2592x1904): magenta share <= 0.12 (red night
+# lighting), texture-less share (block std < 1.0) <= 0.13 on the 51 audit screenshots. Damaged frame: magenta 0.86,
+# texture-less 0.60. Real sensor noise keeps block std above ~1.3 even on smooth surfaces.
+MAGENTA_LIMIT = 0.40       # share of strongly saturated magenta pixels
+TEXTURELESS_STD = 1.0      # brightness std inside a 16x16 block below which the block carries no detail
+TEXTURELESS_LIMIT = 0.50   # share of such blocks
+
+
+def integrity_problem(frame: Optional[np.ndarray]) -> Optional[str]:
+    """Why ``frame`` cannot be analysed (corrupted / blank / decode damage), or None. ``problem()`` first, then the
+    decode-damage rules above. A frame reported here is an operational error, never "no litter"."""
+    p = problem(frame)
+    if p:
+        return p
+    h, w = frame.shape[:2]
+    small = cv2.resize(frame, (WIDTH, max(BLOCK, round(h * WIDTH / w))), interpolation=cv2.INTER_AREA)
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    magenta = float(((hsv[..., 0] >= 140) & (hsv[..., 0] <= 170) & (hsv[..., 1] > 100) & (hsv[..., 2] > 120)).mean())
+    if magenta >= MAGENTA_LIMIT:
+        return f"corrupted frame: {magenta:.0%} of the picture is decoder colour garbage (missing video data)"
+    y = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    bh = y.shape[0] // BLOCK
+    blocks = y[:bh * BLOCK, :WIDTH].reshape(bh, BLOCK, WIDTH // BLOCK, BLOCK).swapaxes(1, 2).reshape(bh, WIDTH // BLOCK, -1)
+    flat = float((blocks.std(axis=-1) < TEXTURELESS_STD).mean()) if bh else 0.0
+    if flat >= TEXTURELESS_LIMIT:
+        return (f"unusable frame: {flat:.0%} of the picture has no image detail (decoder smear, washed-out or "
+                "covered view)")
+    return None
+
+
 # ---------------------------------------------------------------------- view quality (reporting only)
 def view_metrics(frame: np.ndarray) -> dict[str, float]:
     """Sharpness (Laplacian variance), mean brightness and grey std of a 640-px-wide grey copy of ``frame``."""

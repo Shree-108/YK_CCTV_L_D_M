@@ -1,5 +1,5 @@
 import { Suspense } from 'react'
-import Feature from '@/frontend/features/alerts/AlertsPage'
+import Feature from '@/frontend/features/ldm/AlertsPage'
 
 export const metadata = { title: 'Alerts' }
 

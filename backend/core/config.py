@@ -72,6 +72,17 @@ class AppConfig:
     # S3 upload of finished four-screenshot jobs (backend/services/s3_sync.py). OFF by default; credentials and bucket
     # come from .env (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION, LDM_S3_BUCKET).
     s3_upload_mode: str = field(default_factory=lambda: os.getenv("LDM_S3_UPLOAD", "off").strip().lower())
+    # Voice Analytics module (backend/voice/): a separate VIMS service (yatrikart-vims) on loopback. The browser never
+    # talks to it; /api/voice/* forwards server-side and adds the key. VOICE_API_KEY is a secret: environment only.
+    voice_api_url: str = field(default_factory=lambda: os.getenv("VOICE_API_URL", "http://127.0.0.1:8765").rstrip("/"))
+    voice_api_key: str = field(default_factory=lambda: os.getenv("VOICE_API_KEY", ""), repr=False)
+    voice_timeout_s: int = field(default_factory=lambda: _env_int("VOICE_API_TIMEOUT_S", 30))
+    voice_default_store: str = field(default_factory=lambda: os.getenv("VOICE_DEFAULT_STORE", "store_demo_001"))
+
+    @property
+    def voice_uploads_dir(self) -> Path:
+        """Temporary copies of voice uploads while they are forwarded to VIMS (deleted right after)."""
+        return self.storage_dir / "voice_uploads"
 
     @property
     def garbage_export_enabled(self) -> bool:

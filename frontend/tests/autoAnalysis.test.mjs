@@ -92,25 +92,25 @@ test('progress steps follow the server lifecycle', () => {
   assert.equal(stepIndex('FAILED', 'EXTRACTING_SCREENSHOTS'), 3)          // where it stopped
 })
 
-test('overall status labels: zero detections is never presented as clean', () => {
-  assert.equal(overallLabel('NO_LITTER_OBSERVED').text, 'No litter detected by the model')
-  assert.equal(overallLabel('NO_LITTER_OBSERVED').tone, 'neutral')
-  assert.equal(overallLabel('LITTER_OBSERVED').tone, 'crit')
-  assert.equal(overallLabel('INCOMPLETE_NO_LITTER_IN_ANALYSED_SCREENSHOTS').tone, 'warn')
+test('overall status labels: only LITTER DETECTED / NO LITTER DETECTED; errors are never clean', () => {
+  assert.equal(overallLabel('LITTER_DETECTED').text, 'LITTER DETECTED')
+  assert.equal(overallLabel('LITTER_DETECTED').tone, 'crit')
+  assert.equal(overallLabel('NO_LITTER_DETECTED').text, 'NO LITTER DETECTED — CLEAN')
+  assert.equal(overallLabel('NO_LITTER_DETECTED').tone, 'ok')
+  assert.doesNotMatch(overallLabel('ERROR').text, /clean/i)
   assert.equal(overallLabel('FAILED').tone, 'crit')
-  for (const k of ['NO_LITTER_OBSERVED', 'INCOMPLETE_NO_LITTER_IN_ANALYSED_SCREENSHOTS']) assert.doesNotMatch(overallLabel(k).text, /clean/i)
+  for (const k of ['LITTER_DETECTED', 'NO_LITTER_DETECTED', 'ERROR']) assert.doesNotMatch(overallLabel(k).text, /review|possible|uncertain|candidate|maybe|pending/i)
 })
 
-test('a screenshot card lists confirmed litter with model confidence and severity', () => {
+test('a screenshot card lists validated litter with model confidence, highest first', () => {
   const facts = screenshotFacts({
     idx: 1, frame_idx: 10, video_time_sec: 1, status: 'saved', outcome: 'LITTER_DETECTED', sampling_note: null,
-    detections: [{ class: 'cup', confidence: 0.7, status: 'confirmed', severity: 'LOW', object_id: 'OBJ-002' },
-      { class: 'plastic_bottle', confidence: 0.9, status: 'confirmed', severity: 'MEDIUM', object_id: 'OBJ-001' },
-      { class: 'paper', confidence: 0.4, status: 'candidate' }, { class: 'cup', confidence: 0.8, status: 'rejected' }],
+    detections: [{ class: 'cup', confidence: 0.7, status: 'confirmed' }, { class: 'plastic_bottle', confidence: 0.9, status: 'confirmed' },
+      { class: 'cup', confidence: 0.8, status: 'rejected' }],
   })
   assert.equal(facts.count, 2)
-  assert.deepEqual(facts.items.map((i) => [i.cls, i.confidence, i.severity]), [['plastic_bottle', 0.9, 'MEDIUM'], ['cup', 0.7, 'LOW']])
-  assert.equal(facts.possible, 1)
+  assert.deepEqual(facts.items.map((i) => [i.cls, i.confidence]), [['plastic_bottle', 0.9], ['cup', 0.7]])
+  assert.equal('possible' in facts, false)
   assert.equal(facts.analysed, true)
 })
 
@@ -120,11 +120,9 @@ test('remembered upload defaults are validated', () => {
   assert.deepEqual(cleanDefaults(null), { camera_id: '', store_id: '' })
 })
 
-test('a screenshot with NO_LITTER counts as analysed with zero litter', () => {
-  const f = screenshotFacts({ idx: 2, frame_idx: 20, video_time_sec: 2, status: 'saved', outcome: 'NO_LITTER', sampling_note: null,
-    detections: [{ class: 'paper', confidence: 0.3, status: 'weak' }] })
+test('a clean screenshot counts as analysed with zero litter; an error is not analysed', () => {
+  const f = screenshotFacts({ idx: 2, frame_idx: 20, video_time_sec: 2, status: 'saved', outcome: 'NO_LITTER_DETECTED', sampling_note: null, detections: [] })
   assert.equal(f.count, 0)
-  assert.equal(f.possible, 0)
   assert.equal(f.analysed, true)
-  assert.equal(screenshotFacts({ idx: 3, frame_idx: 30, video_time_sec: 3, status: 'unreadable', outcome: 'UNREADABLE', detections: [] }).analysed, false)
+  assert.equal(screenshotFacts({ idx: 3, frame_idx: 30, video_time_sec: 3, status: 'saved', outcome: 'ERROR', detections: [] }).analysed, false)
 })

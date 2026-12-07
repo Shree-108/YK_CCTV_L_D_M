@@ -64,6 +64,7 @@ COMPLETE_RE = re.compile(rf"^{_DAYPATH}/([A-Za-z0-9._-]{{1,64}})/{OUTPUT_DIR}/(\
 SCREENSHOT = "screenshot_{:02d}.jpg"
 ORIGINAL = "original_{:02d}.jpg"
 ROI_JSON = "roi.json"
+REPORT_CSV = "report.csv"            # standard six-column report of the analysis (backend/service/report.py)
 RETRIES = 12                          # conditional-write conflicts are retried with jittered back-off
 
 
@@ -430,8 +431,9 @@ def complete_text(s3: Any, t: Target, stores: Iterable[str] = ()) -> tuple[str, 
 def persist_analysis(s3: Any, t: Target, *, ref: str, store_key: str, cart_id: Any, store_name: str,
                      entries: list[dict[str, Any]], source: dict[str, str], screenshots: dict[int, bytes],
                      analysed_at: str, originals: Optional[dict[int, bytes]] = None,
-                     roi: Optional[dict[str, Any]] = None, day: Optional[dt.date] = None) -> dict[str, Any]:
-    """Pictures (+ originals, roi.json) -> individual CSV -> complete CSV, all in the store's ``output_data`` folder of
+                     roi: Optional[dict[str, Any]] = None, day: Optional[dt.date] = None,
+                     report_csv: Optional[str] = None) -> dict[str, Any]:
+    """Pictures (+ originals, roi.json, report.csv) -> individual CSV -> complete CSV, all in the store's ``output_data`` folder of
     the processing day. Raises unless all of them are stored and verified."""
     if not entries:
         raise DocumentError("no entries to store")
@@ -445,6 +447,10 @@ def persist_analysis(s3: Any, t: Target, *, ref: str, store_key: str, cart_id: A
     if roi is not None:
         roi_key = fkey + ROI_JSON
         put_once(s3, t, roi_key, json.dumps(roi, sort_keys=True, indent=1).encode("utf-8"), "application/json")
+    report_key = None
+    if report_csv is not None:
+        report_key = fkey + REPORT_CSV
+        put_once(s3, t, report_key, report_csv.encode("utf-8"), "text/csv; charset=utf-8")
     ikey = individual_key(fkey, min(dc.day_of(e["capturedAt"]) for e in entries))
     now = dc.now_iso()
     body = individual_csv(store_key=store_key, cart_id=cart_id, store_name=store_name, entries=entries,
@@ -453,7 +459,7 @@ def persist_analysis(s3: Any, t: Target, *, ref: str, store_key: str, cart_id: A
     comp = update_complete(s3, t, store_key=store_key, cart_id=cart_id, store_name=store_name, entries=entries,
                            source=source, now=now, export_day=day, exclude=[ikey])
     return {"folder": fkey, "screenshots": [s["key"] for s in shots], "originals": [o["key"] for o in origs],
-            "roi_json": roi_key, "individual_csv": ikey,
+            "roi_json": roi_key, "report_csv": report_key, "individual_csv": ikey,
             "individual_existed": ind["existed"], "complete": comp}
 
 
