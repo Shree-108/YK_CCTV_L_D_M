@@ -174,9 +174,31 @@ def test_annotation_is_a_copy_and_shows_only_the_binary_status():
     litter = annotate(img, [det([300, 300, 340, 330], conf=0.72)], polygons=PAVEMENT)
     err = annotate(img, [], error="corrupted frame")
     assert np.array_equal(img, before)                              # the source is never altered
-    assert tuple(clean[20, 20]) == (60, 160, 40)                    # green banner
-    assert tuple(litter[20, 20]) == (0, 80, 255)                    # red-orange banner
-    assert tuple(err[20, 20]) == (40, 40, 40)
+    m = max(6, round(min(img.shape[:2]) * 0.015))                   # the summary tag sits in the top-left corner
+    y, x = m + 8, m + 2
+    assert tuple(clean[y, x]) == (74, 163, 22)                      # green "NO LITTER FOUND"
+    assert tuple(litter[y, x]) == (0, 72, 255)                      # red-orange "LITTER FOUND – 1 ITEM"
+    assert tuple(err[y, x]) == (64, 64, 64)
+
+
+def test_annotation_tags_stay_inside_and_do_not_overlap():
+    img = cv2.imread(str(FIXTURE_IMAGE))
+    h, w = img.shape[:2]
+    # boxes touching the corners and two boxes on top of each other
+    dets = [det([0, 0, 30, 30]), det([w - 30, h - 30, w - 1, h - 1]), det([200, 200, 240, 230]),
+            det([205, 205, 245, 235])]
+    out = annotate(img, dets)
+    assert out.shape == img.shape
+    from backend.service import annotate as A
+    p = A._Painter(img)
+    rects = []
+    for i, d in enumerate(sorted(dets, key=lambda d: (d.bbox[0], d.bbox[1])), start=1):
+        tw, th, _pad = A._label_rect(p, f"Litter {i}", p.tag_px)
+        x1, y1, x2, y2 = (int(v) for v in d.bbox)
+        r = A._place([(x1, y1 - th), (x1, y2 + 1), (x2 - tw, y1 - th), (x1, y1)], tw, th, w, h, rects or [(0, 0, 1, 1)])
+        assert 0 <= r[0] and 0 <= r[1] and r[2] <= w and r[3] <= h
+        assert not any(A._overlaps(r, q) for q in rects)
+        rects.append(r)
 
 
 # ---------------------------------------------------------------- six-column report, dashboard, alerts
@@ -296,7 +318,7 @@ def test_calibrate_camera_then_recognised_and_reported(make_video, monkeypatch, 
             lines = rep.splitlines()
             assert lines[0] == SIX and all(ln.split(",")[1] == "CAM_A" for ln in lines[1:])
             dash = client.get("/api/dashboard", params={"camera": "CAM_A"}).json()
-            assert dash["litter_analyses"] == 1 and dash["validated_litter_objects"] == 4
+            assert dash["litter_analyses"] == 1 and dash["validated_litter_objects"] == len(j2["frames"])
             assert "CAM_A" in dash["options"]["cameras"]
             al = client.get("/api/alerts").json()
             assert al["total"] >= 4 and all(a["camera_id"] == "CAM_A" for a in al["alerts"][:4])

@@ -1,6 +1,7 @@
 """S3 persistence of analysis outputs (backend/service/documents.py) against an in-memory fake S3.
 
-Layout: {MM-YYYY}/{DD-MM-YYYY}/{storeKey}/output_data/{analysis_id}/... + .../output_data/YYYY_MM_DD_complete.csv."""
+Layout: {storeKey}/{MM-YYYY}/{DD-MM-YYYY}/litter-detection/img/{analysis_id}/... + .../csv/{analysis_id}/... +
+.../litter-detection/csv/YYYY_MM_DD_complete.csv."""
 from __future__ import annotations
 
 import base64
@@ -57,17 +58,22 @@ def test_layout():
     aid = docs.analysis_ref(ref, "cd" * 32)
     assert aid == ref + "_cdcdcdcdcd"
     f = docs.folder(T, STORE, aid, DAY1)
-    assert f == f"svc_test/12-2026/01-12-2026/cart_50/output_data/{aid}/"
-    assert docs.individual_key(f, "2026-11-19") == f + "2026_11_19.csv"
-    assert docs.complete_key(T, STORE, DAY1) == "svc_test/12-2026/01-12-2026/cart_50/output_data/2026_12_01_complete.csv"
+    assert f == f"svc_test/50/12-2026/01-12-2026/litter-detection/img/{aid}/"
+    c = docs.csv_folder(f)
+    assert c == f"svc_test/50/12-2026/01-12-2026/litter-detection/csv/{aid}/" and docs.img_of(c) == f
+    assert docs.individual_key(c, "2026-11-19") == c + "2026_11_19.csv"
+    assert docs.complete_key(T, STORE, DAY1) == ("svc_test/50/12-2026/01-12-2026/litter-detection/csv/"
+                                                 "2026_12_01_complete.csv")
     for unresolved in ("", "cart_unassigned", "UNASSIGNED"):          # never filed under cart_unassigned
         with pytest.raises(docs.DocumentError, match="no store resolved"):
             docs.folder(T, unresolved, aid, DAY1)
-    assert docs.parse_individual_key(T, f + "2026_11_19.csv") == {"store": STORE, "ref": aid, "folder": f}
+    assert docs.parse_individual_key(T, c + "2026_11_19.csv") == {"store": "50", "ref": aid, "folder": f,
+                                                                    "csv_folder": c}
+    assert docs.parse_individual_key(T, f + "2026_11_19.csv") is None             # a CSV is only read from csv/
     # objects of the earlier per-day layout of the bucket are never mistaken for analysis CSVs
     assert docs.parse_individual_key(T, "svc_test/12-2026/01-12-2026/cart_unassigned/output_data/"
                                         "cart_unassigned_2026_12_01.csv") is None
-    for bad in ("../x", "a/b", "output_data"):
+    for bad in ("../x", "a/b", "litter-detection", "img", "csv"):
         with pytest.raises(docs.DocumentError):
             docs.folder(T, bad, aid, DAY1)
 
@@ -78,14 +84,16 @@ def test_each_analysis_gets_its_folder_and_complete_accumulates():
     for i, v in enumerate(("a.mp4", "b.mp4", "c.mp4", "d.mp4"), start=1):
         r = persist(s3, v)
         folders.append(r["folder"])
-        assert r["folder"].startswith("svc_test/12-2026/01-12-2026/cart_50/output_data/")
+        assert r["folder"].startswith("svc_test/50/12-2026/01-12-2026/litter-detection/img/")
         keys = sorted(k for k in s3.objs if k.startswith(r["folder"]))
-        assert keys == sorted([r["folder"] + f"screenshot_0{j}.jpg" for j in range(1, 5)] + [r["individual_csv"]])
+        assert keys == sorted([r["folder"] + f"screenshot_0{j}.jpg" for j in range(1, 5)])
+        assert r["individual_csv"].startswith(r["csv_folder"]) and r["csv_folder"] == docs.csv_folder(r["folder"])
         ind = docs.parse(s3.objs[r["individual_csv"]].decode(), r["individual_csv"])
         assert len(ind) == 1 and len(ind[0]["entries"]) == 4 and ind[0]["sourceFiles"][0]["key"] == v
         assert ind[0]["storeKey"] == STORE and ind[0]["cartId"] == 50
         assert s3.objs[r["individual_csv"]].decode().startswith(HEADER + "\r\n")
-        assert r["complete"]["key"] == "svc_test/12-2026/01-12-2026/cart_50/output_data/2026_12_01_complete.csv"
+        assert r["complete"]["key"] == ("svc_test/50/12-2026/01-12-2026/litter-detection/csv/"
+                                        "2026_12_01_complete.csv")
         assert r["complete"]["totalEntries"] == 4 * i and total(s3) == 4 * i          # 4, 8, 12, 16
     assert len(set(folders)) == 4
     (row,) = complete_rows(s3)                                     # one store/day row, entries merged into it
@@ -130,7 +138,8 @@ def test_partial_upload_is_recovered_on_retry():
     docs.put_once(s3, T, f + "screenshot_01.jpg", pics[1], "image/jpeg")    # crashed after one image
     r = persist(s3, "a.mp4")
     assert r["folder"] == f
-    assert len([k for k in s3.objs if k.startswith(f)]) == 5 and r["complete"]["totalEntries"] == 4
+    assert len([k for k in s3.objs if k.startswith(f)]) == 4 and r["complete"]["totalEntries"] == 4
+    assert r["individual_csv"] in s3.objs
     r2 = persist(s3, "a.mp4")                                       # crashed after the complete CSV: no duplicate
     assert r2["complete"]["written"] is False and total(s3) == 4
 
@@ -158,7 +167,7 @@ def test_new_export_day_is_rebuilt_from_the_per_analysis_csvs(monkeypatch):
     persist(s3, "b.mp4", day="2026-11-20")
     day2 = DAY1 + dt.timedelta(days=1)
     r = persist(s3, "c.mp4", processing=day2)
-    assert r["folder"].startswith("svc_test/12-2026/02-12-2026/cart_50/output_data/")
+    assert r["folder"].startswith("svc_test/50/12-2026/02-12-2026/litter-detection/img/")
     assert r["complete"]["created_from"] == "per-analysis CSVs" and r["complete"]["totalEntries"] == 12
     assert r["complete"]["added"] == 4                              # its own entries are counted as added
     assert total(s3, DAY1) == 8 and total(s3, day2) == 12            # yesterday's file untouched
@@ -216,7 +225,7 @@ def test_other_stores_keep_their_own_folders_and_complete_csvs():
     s3 = FakeS3()
     persist(s3, "a.mp4")
     r = persist(s3, "b.mp4", store="store_12")
-    assert "/store_12/output_data/" in r["folder"] and total(s3) == 4 and total(s3, store="store_12") == 4
+    assert r["folder"].startswith("svc_test/store_12/") and total(s3) == 4 and total(s3, store="store_12") == 4
 
 
 def test_concurrent_writer_is_never_overwritten():

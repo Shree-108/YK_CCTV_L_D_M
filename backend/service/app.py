@@ -7,7 +7,11 @@ plain API:
     POST /api/images                    multipart image (+ capture_date, store_id, camera_id) -> one-screenshot job
     POST /api/sampled/media             multipart video (+ recording_start, store_id, camera_id) -> four-screenshot job
     (UI uploads send only the file: store = config default_store, date = analysis date assigned at upload, IST)
-    POST /api/v1/analyze                multipart video + recording_date (+ store_id, camera_id) -> waits, returns S3 keys
+    POST /api/v1/analyze                the endpoint for scheduled (cron) callers. Input: ``s3_uri`` of an image/video
+                                        already in S3 (JSON or form; cart + day taken from ``.../<cart>/MM-YYYY/
+                                        DD-MM-YYYY/<file>``) OR a multipart ``file`` (``video`` = earlier name);
+                                        optional recording_date, store_id, camera_id. The extension picks the image or
+                                        video analysis; waits; returns a success message + the S3 keys
     GET  /api/v1/health                 model + ROI + S3 target + default store (deployment check; not shown in the UI)
     GET  /api/v1/reports/complete.csv   YYYY_MM_DD_complete.csv (export day, IST) from S3
     GET  /api/dashboard, /api/alerts    statistics / litter alerts from validated results (filters: store, camera, dates)
@@ -19,11 +23,10 @@ plain API:
 Screenshot outcomes: LITTER_DETECTED / NO_LITTER_DETECTED; a screenshot that cannot be analysed (corrupted frame, no
 monitored pavement determined) is an ERROR, reported separately and never as clean.
 
-Persistence (backend/service/documents.py): per analysis
-``{MM-YYYY}/{DD-MM-YYYY}/{storeKey}/output_data/{analysis_id}/screenshot_0N.jpg`` (annotated: pavement ROI + validated
-litter), ``original_0N.jpg`` (as analysed), ``roi.json`` + ``YYYY_MM_DD.csv``; cumulative
-``{MM-YYYY}/{DD-MM-YYYY}/{storeKey}/output_data/YYYY_MM_DD_complete.csv``. A job is COMPLETED only after all of them are
-in S3. Job ids: the job is created under its INPUT id (``<stem>_<sha12>``) and, once analysed, also answers to its
+Persistence (backend/service/documents.py), ``<base>`` = ``<prefix>{storeKey}/{MM-YYYY}/{DD-MM-YYYY}/litter-detection/``:
+per analysis ``<base>img/{analysis_id}/screenshot_0N.jpg`` (annotated: pavement ROI + validated litter),
+``original_0N.jpg`` (as analysed), ``roi.json``; ``<base>csv/{analysis_id}/YYYY_MM_DD.csv`` + ``report.csv``; cumulative
+``<base>csv/YYYY_MM_DD_complete.csv``. A job is COMPLETED only after all of them are in S3. Job ids: the job is created under its INPUT id (``<stem>_<sha12>``) and, once analysed, also answers to its
 ANALYSIS id (``<input id>_<fingerprint10>``, the S3 folder). Image URLs use the analysis id, so they stay valid after
 the temporary files are deleted and after a restart (the job is then rebuilt from its S3 folder).
 
@@ -50,6 +53,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, StreamingResponse
 
 ROOT = Path(__file__).resolve().parents[2]
+MAX_SHOTS = 12                  # moments of one video (backend/service/moments.py MAX_MOMENTS)
 log = logging.getLogger("ldm.service")
 MAX_UPLOAD_MB = int(os.getenv("LDM_MAX_UPLOAD_MB", os.getenv("MAX_VIDEO_UPLOAD_MB", "2048")))
 MAX_IMAGE_MB = int(os.getenv("LDM_MAX_IMAGE_MB", os.getenv("MAX_IMAGE_UPLOAD_MB", "25")))
@@ -88,11 +92,12 @@ class Service:
         from backend.services import garbage_export as ge
 
         from backend.service.roi import SERVICE_ROI, roi_disabled
-        from backend.service.validation import SERVICE_CONFIDENCE, Rules
+        from backend.service.validation import SERVICE_CONFIDENCE, SERVICE_INFERENCE, Rules
         from backend.services.roi_service import RoiStore
         # monitored pavement ROI (backend/service/roi.py) + validation floor: service defaults, LDM_SETTINGS_JSON
         # overrides them
-        self.settings = merged_settings({"roi": SERVICE_ROI, "confidence": SERVICE_CONFIDENCE},
+        self.settings = merged_settings({"roi": SERVICE_ROI, "confidence": SERVICE_CONFIDENCE,
+                                         "inference": SERVICE_INFERENCE},
                                         json.loads(os.getenv("LDM_SETTINGS_JSON", "{}") or "{}"))
         self.rules = Rules.from_env()                   # backend/service/validation.py
         self.roi_on = not roi_disabled() and self.settings.roi.enabled
@@ -143,12 +148,13 @@ class Service:
 
     # ---------------------------------------------------------------- analysis worker
     def submit(self, path: Path, tmp: Path, name: str, sha: str, recording: str, store_id: Optional[str],
-               camera_id: Optional[str], kind: str = "video") -> dict[str, Any]:
+               camera_id: Optional[str], kind: str = "video", day: Optional[dt.date] = None,
+               source: Optional[str] = None) -> dict[str, Any]:
         from backend.service.documents import input_ref, today
         ref = input_ref(name, sha)
         # the analysis date (Asia/Kolkata) is assigned when the upload is received: it names the S3 day folder and the
         # complete CSV, and is the capturedAt fallback when no recording time exists (marked, never a recording time)
-        analysis_date = today().isoformat()
+        analysis_date = (day or today()).isoformat()          # an S3 input: the day of its source folder
         with self.lock:
             cur = self.jobs.get(ref)
             if cur and cur["state"] in ("queued", "running"):
@@ -158,7 +164,7 @@ class Service:
                    "created_at": _now(), "video_name": name, "store_id": store_id, "camera_id": camera_id,
                    "recording": recording, "analysis_date": analysis_date, "media": None, "error": None,
                    "frames": [], "entries": [], "s3": None,
-                   "analysis_id": None, "_path": str(path), "_tmp": str(tmp), "_sha": sha}
+                   "analysis_id": None, "source": source, "_path": str(path), "_tmp": str(tmp), "_sha": sha}
             self.jobs[ref] = job
         self.q.put(ref)
         return {**job, "duplicate_of_active": False}
@@ -304,8 +310,10 @@ class Service:
         if not hits:
             return None
         _, key, aid, rows = max(hits, key=lambda h: (h[0], h[1]))
+        from backend.service.documents import img_of
         entries = [e for row in rows for e in row["entries"]]
-        folder = key.rsplit("/", 1)[0] + "/"
+        csv_folder = key.rsplit("/", 1)[0] + "/"
+        folder = img_of(csv_folder)                                              # the pictures' img/ folder
         roi = self._roi_json(folder)
         image = bool(entries) and Path(entries[0]["sourceFile"]).suffix.lower() in IMAGE_EXT
         stored = self._folder_names(folder)
@@ -315,7 +323,7 @@ class Service:
             frames.append(_frame(aid, shot, f"screenshot_{shot['idx']:02d}.jpg" in stored if stored is not None
                                  else shot["outcome"] != "ERROR", f"original_{shot['idx']:02d}.jpg" in stored
                                  if stored is not None else True))
-        m = re.search(r"/(\d{2})-(\d{2})-(\d{4})/[^/]+/output_data/", folder)     # the {DD-MM-YYYY} day folder
+        m = re.search(r"(\d{2})-(\d{2})-(\d{4})/litter-detection/", folder)     # the {DD-MM-YYYY} day folder
         analysis_date = f"{m.group(3)}-{m.group(2)}-{m.group(1)}" if m else None
         return {"id": ref, "analysis_id": aid, "mode": "auto", "kind": "image" if image else "video",
                 "analysis_date": analysis_date,
@@ -325,8 +333,9 @@ class Service:
                 "camera_id": entries[0]["cameraId"] or None if entries else None, "media": None, "error": None,
                 "frames": frames, "entries": entries, "roi": roi,
                 "store": {"storeKey": rows[0]["storeKey"] if rows else ""},
-                "s3": {"folder": folder, "individual_csv": key,
-                       "report_csv": f"{folder}report.csv" if stored and "report.csv" in stored else None,
+                "s3": {"folder": folder, "csv_folder": csv_folder, "individual_csv": key,
+                       "report_csv": f"{csv_folder}report.csv" if "report.csv" in (self._folder_names(csv_folder)
+                                                                                    or ()) else None,
                        "screenshots": [f"{folder}screenshot_{f['idx']:02d}.jpg" for f in frames
                                        if f["annotated_url"]]}}
 
@@ -528,6 +537,104 @@ def _recording(recording: Optional[str], name: str) -> str:
     return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
 
 
+# ``.../<cart>/<MM-YYYY>/<DD-MM-YYYY>/<file>`` e.g. training_bot/54/12-2026/08-12-2026/counter_a0ff3a60fd5b02de.jpg
+SOURCE_KEY_RE = re.compile(r"^(?:.+/)?(\d{1,9})/(\d{2})-(\d{4})/(\d{2})-(\d{2})-(\d{4})/[^/]+$")
+
+
+def _source_buckets(s: Service) -> set[str]:
+    """Buckets an ``s3_uri`` may name: LDM_SOURCE_BUCKETS (comma separated), default the output bucket."""
+    return {b.strip() for b in os.getenv("LDM_SOURCE_BUCKETS", s.target.bucket).split(",") if b.strip()}
+
+
+def _parse_source(s: Service, uri: str) -> tuple[str, str, Optional[str], Optional[dt.date]]:
+    """(bucket, key, cart number, day) of ``s3://bucket/key`` (or a bare key in the output bucket)."""
+    uri = uri.strip()
+    if uri.startswith("s3://"):
+        bucket, _, key = uri[5:].partition("/")
+    else:
+        bucket, key = s.target.bucket, uri.lstrip("/")
+    if not bucket or not key or key.endswith("/") or ".." in key.split("/"):
+        raise HTTPException(422, f"s3_uri {uri!r} is not s3://<bucket>/<key of an image or video>.")
+    if bucket not in _source_buckets(s):
+        raise HTTPException(403, f"Bucket {bucket!r} is not an allowed source (LDM_SOURCE_BUCKETS).")
+    if s.target.prefix and key.startswith(s.target.prefix):
+        raise HTTPException(422, "s3_uri points into the results folder; send the source image or video.")
+    m = SOURCE_KEY_RE.fullmatch(key)
+    if not m:
+        return bucket, key, None, None
+    if (m.group(2), m.group(3)) != (m.group(5), m.group(6)):
+        raise HTTPException(422, f"s3_uri {uri!r}: month folder {m.group(2)}-{m.group(3)} does not match day folder "
+                                 f"{m.group(4)}-{m.group(5)}-{m.group(6)}.")
+    try:
+        day = dt.date(int(m.group(6)), int(m.group(5)), int(m.group(4)))
+    except ValueError:
+        raise HTTPException(422, f"s3_uri {uri!r}: {m.group(4)}-{m.group(5)}-{m.group(6)} is not a date.") from None
+    return bucket, key, str(int(m.group(1))), day
+
+
+def _download_source(s: Service, bucket: str, key: str, max_mb: int, what: str) -> tuple[Path, Path, str, str]:
+    """(path, temp dir, file name, sha256) of an S3 object, streamed to an isolated temporary directory."""
+    import hashlib
+    from backend.core import s3 as s3core
+    name = Path(key).name
+    try:
+        head = s.s3().head_object(Bucket=bucket, Key=key)
+    except Exception as exc:  # noqa: BLE001
+        if s3core._is_missing(exc):
+            raise HTTPException(404, f"s3://{bucket}/{key} does not exist.") from None
+        raise HTTPException(503, f"Reading s3://{bucket}/{key} failed ({type(exc).__name__}): check the AWS "
+                                 "credentials and their read permission.") from None
+    if int(head.get("ContentLength") or 0) > max_mb * (1 << 20):
+        raise HTTPException(413, f"The {what} is larger than {max_mb} MB.")
+    tmp = Path(tempfile.mkdtemp(prefix="ldm_job_"))
+    path = tmp / "input" / name
+    path.parent.mkdir()
+    h, size = hashlib.sha256(), 0
+    try:
+        body = s.s3().get_object(Bucket=bucket, Key=key)["Body"]
+        with open(path, "wb") as f:
+            while chunk := body.read(1 << 20):
+                size += len(chunk)
+                h.update(chunk)
+                f.write(chunk)
+        if size == 0:
+            raise HTTPException(422, f"s3://{bucket}/{key} is empty.")
+    except HTTPException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    except Exception as exc:  # noqa: BLE001
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise HTTPException(503, f"Reading s3://{bucket}/{key} failed ({type(exc).__name__}).") from None
+    return path, tmp, name, h.hexdigest()
+
+
+def _captured_day(value: Optional[str]) -> Optional[dt.date]:
+    """The "Captured date" of the Analysis page (YYYY-MM-DD, India time): the day the result is filed under (S3 day
+    folder, capturedAt when the file carries no recording time). None = today. A bad or future date -> 422."""
+    v = (value or "").strip()
+    if not v:
+        return None
+    from backend.service.documents import today
+    try:
+        d = dt.date.fromisoformat(v) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", v) else None
+    except ValueError:
+        d = None
+    if d is None:
+        raise HTTPException(422, f"captured_date {v!r} is not a date (YYYY-MM-DD).")
+    if d > today():
+        raise HTTPException(422, "captured_date cannot be in the future.")
+    return d
+
+
+def _kind(name: str) -> tuple[str, list[str], int]:
+    suffix = Path(name).suffix.lower()
+    if suffix in IMAGE_EXT:
+        return "image", IMAGE_EXT, MAX_IMAGE_MB
+    if suffix in VIDEO_EXT:
+        return "video", VIDEO_EXT, MAX_UPLOAD_MB
+    raise HTTPException(422, f"Unsupported file type {suffix!r}; send an image {IMAGE_EXT} or a video {VIDEO_EXT}.")
+
+
 # ============================================================================================ app
 def create_app() -> FastAPI:
     app = FastAPI(title="LDM litter analysis (S3)", docs_url=None, redoc_url=None)
@@ -677,7 +784,7 @@ def create_app() -> FastAPI:
             raise HTTPException(422, str(exc)) from None
         job_id, idx = str(body.get("job_id") or ""), int(body.get("idx") or 1)
         s = service()
-        jpg = s.screenshot(job_id, idx, original=True) if job_id and 1 <= idx <= 4 else None
+        jpg = s.screenshot(job_id, idx, original=True) if job_id and 1 <= idx <= MAX_SHOTS else None
         img = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR) if jpg else None
         if img is None:
             raise HTTPException(422, "job_id / idx must name an analysed screenshot whose original is stored "
@@ -730,13 +837,16 @@ def create_app() -> FastAPI:
     async def upload(response: Response, file: UploadFile = File(...), auto_analyze: bool = Form(True),
                      store_id: Optional[str] = Form(None, max_length=64),
                      camera_id: Optional[str] = Form(None, max_length=40),
-                     recording_start: Optional[str] = Form(None, max_length=40)) -> dict[str, Any]:
+                     recording_start: Optional[str] = Form(None, max_length=40),
+                     captured_date: Optional[str] = Form(None, max_length=10)) -> dict[str, Any]:
         s = service()
+        day = _captured_day(captured_date)
         path, tmp, name, sha = await _save_upload(file)
         # optional (API compatibility); the upload UI sends none: the worker then uses a verified recording time
         # (NVR file name / trusted container metadata) or else the analysis date, marked as such
         recording = (recording_start or "").strip()
-        job = await asyncio.to_thread(s.submit, path, tmp, name, sha, recording, store_id or None, camera_id or None)
+        job = await asyncio.to_thread(s.submit, path, tmp, name, sha, recording, store_id or None, camera_id or None,
+                                      "video", day)
         if job["duplicate_of_active"]:
             response.status_code = 200
         return {"id": job["id"], "filename": name, "job_id": job["id"], "job_state": job["state"],
@@ -748,7 +858,8 @@ def create_app() -> FastAPI:
     async def upload_image(response: Response, file: UploadFile = File(...),
                            capture_date: Optional[str] = Form(None, max_length=40),
                            store_id: Optional[str] = Form(None, max_length=64),
-                           camera_id: Optional[str] = Form(None, max_length=40)) -> dict[str, Any]:
+                           camera_id: Optional[str] = Form(None, max_length=40),
+                           captured_date: Optional[str] = Form(None, max_length=10)) -> dict[str, Any]:
         """One image (+ optional capture date YYYY-MM-DD or YYYY-MM-DDTHH:MM[:SS]; without one the analysis date is
         used, marked as such) -> a one-screenshot job; poll it at /api/sampled/jobs/{job_id} like a video analysis."""
         from backend.service.analysis import AnalysisError, capture_time
@@ -758,10 +869,11 @@ def create_app() -> FastAPI:
                 capture_time(capture_date)                # refuse a bad date before the upload is kept
             except AnalysisError as exc:
                 raise HTTPException(422, str(exc)) from None
+        day = _captured_day(captured_date)
         s = service()
         path, tmp, name, sha = await _save_upload(file, IMAGE_EXT, MAX_IMAGE_MB, "image")
         job = await asyncio.to_thread(s.submit, path, tmp, name, sha, capture_date, store_id or None,
-                                      camera_id or None, "image")
+                                      camera_id or None, "image", day)
         if job["duplicate_of_active"]:
             response.status_code = 200
         return {"id": job["id"], "filename": name, "job_id": job["id"], "job_state": job["state"],
@@ -786,7 +898,7 @@ def create_app() -> FastAPI:
 
     @app.get("/api/sampled/jobs/{job_id}/frames/{idx}/annotated.jpg")
     def screenshot(job_id: str, idx: int, download: bool = False) -> Response:
-        if not 1 <= idx <= 4:
+        if not 1 <= idx <= MAX_SHOTS:
             raise HTTPException(404, "Not found")
         jpg = service().screenshot(job_id, idx)
         if jpg is None:
@@ -796,7 +908,7 @@ def create_app() -> FastAPI:
 
     @app.get("/api/sampled/jobs/{job_id}/frames/{idx}/original.jpg")
     def original(job_id: str, idx: int, download: bool = False) -> Response:
-        if not 1 <= idx <= 4:
+        if not 1 <= idx <= MAX_SHOTS:
             raise HTTPException(404, "no such screenshot")
         jpg = service().screenshot(job_id, idx, original=True)
         if jpg is None:
@@ -909,27 +1021,95 @@ def create_app() -> FastAPI:
 
     # ---------------------------------------------------------------- plain API (no UI)
     @app.post("/api/v1/analyze")
-    async def analyze(video: UploadFile = File(...), recording_date: str = Form(...),
-                      store_id: Optional[str] = Form(None), camera_id: Optional[str] = Form(None)) -> dict[str, Any]:
+    async def analyze(request: Request) -> dict[str, Any]:
+        """One image or one video -> the image analysis (1 screenshot) or the video analysis (4 screenshots), chosen by
+        the file extension -> annotated pictures + CSVs in S3 -> success message. For scheduled (cron) callers.
+
+        Input, JSON or form fields:
+        * ``s3_uri``: ``s3://<bucket>/<key>`` of a file already in S3 (bucket in LDM_SOURCE_BUCKETS). From a key
+          ``.../<cart>/<MM-YYYY>/<DD-MM-YYYY>/<file>`` the cart (-> store ``cart_<cart>``, results folder ``<cart>``)
+          and the day (-> capture date and results day folder) are taken; or
+        * ``file`` (multipart upload; ``video`` = earlier name).
+        Optional: ``recording_date`` (YYYY-MM-DD or YYYY-MM-DDTHH:MM[:SS]; else the S3 day folder / the NVR file name /
+        the analysis date, marked), ``store_id``, ``camera_id``."""
+        from starlette.datastructures import UploadFile as StarletteUpload
+        from backend.service.analysis import AnalysisError, capture_time
+        if request.headers.get("content-type", "").startswith("application/json"):
+            try:
+                body = await request.json()
+            except ValueError:
+                raise HTTPException(422, "The JSON body is malformed.") from None
+            if not isinstance(body, dict):
+                raise HTTPException(422, "The JSON body must be an object.")
+            upload = None
+        else:
+            body = await request.form()
+            upload = next((v for v in (body.get("file"), body.get("video")) if isinstance(v, StarletteUpload)), None)
+
+        def field(name: str, limit: int) -> str:
+            v = body.get(name)
+            if v is not None and not isinstance(v, (str, int)):
+                raise HTTPException(422, f"{name} must be text.")
+            v = str(v or "").strip()
+            if len(v) > limit:
+                raise HTTPException(422, f"{name} is longer than {limit} characters.")
+            return v
+
+        s3_uri, recording = field("s3_uri", 1024), field("recording_date", 40)
+        store_id, camera_id = field("store_id", 64), field("camera_id", 40)
+        if bool(s3_uri) == bool(upload):
+            raise HTTPException(422, "Send either s3_uri (a file already in S3) or the file itself as 'file'.")
+        if store_id.isdigit():
+            store_id = f"cart_{int(store_id)}"           # a bare cart number
         s = service()
-        path, tmp, name, sha = await _save_upload(video)
-        job = await asyncio.to_thread(s.submit, path, tmp, name, sha, recording_date.strip(), store_id, camera_id)
+        day: Optional[dt.date] = None
+        if s3_uri:
+            bucket, key, cart, day = _parse_source(s, s3_uri)
+            kind, exts, max_mb = _kind(key)
+            if cart:
+                if store_id and store_id != f"cart_{cart}":
+                    raise HTTPException(422, f"store_id {store_id!r} contradicts the cart folder {cart!r} of s3_uri.")
+                store_id = f"cart_{cart}"
+            recording = recording or (day.isoformat() if day and kind == "image" else "")
+        else:
+            kind, exts, max_mb = _kind(upload.filename or "")
+        if recording and kind == "image":
+            try:
+                capture_time(recording)                     # refuse a bad date before anything is kept
+            except AnalysisError as exc:
+                raise HTTPException(422, str(exc)) from None
+        if s3_uri:
+            path, tmp, name, sha = await asyncio.to_thread(_download_source, s, bucket, key, max_mb, kind)
+        else:
+            path, tmp, name, sha = await _save_upload(upload, exts, max_mb, kind)
+        job = await asyncio.to_thread(s.submit, path, tmp, name, sha, recording, store_id or None,
+                                      camera_id or None, kind, day,
+                                      f"s3://{bucket}/{key}" if s3_uri else None)
         while True:                                       # the plain API waits for the S3 result
             j = s.jobs[job["id"]]
             if j["state"] not in ("queued", "running"):
                 break
             await asyncio.sleep(0.5)
         if j["state"] != "done":
-            code = 422 if j.get("stage") == "validating" else 503 if j["error"].startswith(("S3", "Client")) or \
-                "S3" in (j["error"] or "") else 500
-            raise HTTPException(code, j["error"] or "analysis failed")
+            err = j.get("error") or "analysis failed"
+            code = 422 if j.get("stage") == "validating" else 503 if "S3" in err else 500
+            raise HTTPException(code, err)
         res = j["s3"]
-        return {"status": "completed", "job_id": j["id"], "video": j["video_name"], "store": j["store"],
-                "s3": {"bucket": s.target.bucket, "folder": res["folder"], "screenshots": res["screenshots"],
-                       "individual_csv": res["individual_csv"], "complete_csv": res["complete"]["key"],
+        shots = public_job(j)["frames"]
+        litter = sum(1 for f in shots if f.get("outcome") == LITTER)
+        return {"status": "success", "kind": kind, "job_id": j["id"], "file": j["video_name"],
+                "source": j.get("source"), "analysis_date": j["analysis_date"],
+                "message": f"{kind.capitalize()} {j['video_name']} analysed ({len(shots)} screenshot(s), "
+                           f"{litter} with litter); annotated image(s) and CSV stored in "
+                           f"s3://{s.target.bucket}/{res['folder'].rsplit('/', 3)[0]}/",
+                "store": j["store"],
+                "s3": {"bucket": s.target.bucket, "img_folder": res["folder"], "csv_folder": res.get("csv_folder"),
+                       "screenshots": res["screenshots"], "originals": res.get("originals"),
+                       "report_csv": res.get("report_csv"), "individual_csv": res["individual_csv"],
+                       "complete_csv": res["complete"]["key"],
                        "complete_total_entries": res["complete"]["totalEntries"],
                        "complete_added": res["complete"]["added"]},
-                "entries": j["entries"], "screenshots": public_job(j)["frames"],
+                "entries": j["entries"], "screenshots": shots,
                 "duration_sec": j.get("duration_sec")}
 
     return app

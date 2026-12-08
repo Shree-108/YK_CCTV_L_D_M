@@ -108,16 +108,18 @@ export const Api = {
   sampledUpload: (form: FormData) => api<SampledMedia>('/api/sampled/media', { form }),
   /** Zero-click: upload + automatic analysis in one request (the server returns the job it created). */
   // only the file: the server resolves the store (config default_store) and assigns the analysis date (IST)
-  sampledAutoUpload: (file: File) => {
+  sampledAutoUpload: (file: File, capturedDate?: string) => {
     const form = new FormData()
     form.append('file', file)
     form.append('auto_analyze', 'true')
+    if (capturedDate) form.append('captured_date', capturedDate)   // Analysis page "Captured date" (YYYY-MM-DD)
     return api<SampledAutoUpload>('/api/sampled/media', { form })
   },
   /** Image Analysis: one image + its capture date -> a one-screenshot job (same job view / polling as a video). */
-  imageAnalyze: (file: File) => {
+  imageAnalyze: (file: File, capturedDate?: string) => {
     const form = new FormData()
     form.append('file', file)
+    if (capturedDate) form.append('captured_date', capturedDate)
     return api<SampledAutoUpload>('/api/images', { form })
   },
   sampledMedia: (id: string) => api<SampledMedia>(`/api/sampled/media/${encodeURIComponent(id)}`),

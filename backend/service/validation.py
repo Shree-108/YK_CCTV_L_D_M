@@ -18,6 +18,12 @@ eye - see docs/LDM_PRECISION_AUDIT_2026_12_06.md):
                            people and vehicles are not)
   on_person_or_vehicle     >= 40 % of the box on a person / vehicle (COCO detector, only run when a box is left)
   duplicate                second box on the same object (the model may give two classes to one object)
+  camera_overlay           box mostly on the camera's burned-in text ("Camera 08", the time stamp) - overlay.py
+
+Owner brief 2026-12-08 (night CCTV): on a LOW-QUALITY picture (dark / grey IR / low contrast / blurry, see
+enhance.py) a box may be accepted at ``lowq_persistent_threshold`` (0.30) - but only when the same object is seen at
+the same place in another moment of the same video (never on one picture alone). The single-picture threshold is the
+same for every picture.
 
 No colour rule exists: grey or white litter is judged like any other litter.
 """
@@ -38,16 +44,19 @@ from backend.services import roi_service as rs
 # seen at 0.25-0.40 in one screenshot can support the same object in another (persistence); nothing below
 # ``Rules.persistent_threshold`` is ever validated
 SERVICE_CONFIDENCE = {"weak_threshold": 0.25}
+# owner brief 2026-12-08: a second whole-frame pass at 1280 px (merged with the 640 px pass) on frames that are not
+# tiled; frames larger than 1280 px are tiled near native resolution (engine.detect) - small litter keeps its pixels
+SERVICE_INFERENCE = {"extra_image_sizes": [1280]}
 
 # classes whose real objects are crumpled / flat pieces (compact on CCTV); bottles and cups are elongated
 CRUMPLED = {"food_wrapper", "plastic_piece", "paper", "newspaper", "plastic_packaging", "plastic_bag", "cardboard",
             "other_litter"}
 
-FRAME_EDGE, JOINT, BELOW, ON_PERSON, DUPLICATE = ("frame_edge", "pavement_joint_pattern", "below_threshold",
-                                                  "on_person_or_vehicle", "duplicate")
+FRAME_EDGE, JOINT, BELOW, ON_PERSON, DUPLICATE, OVERLAY = ("frame_edge", "pavement_joint_pattern", "below_threshold",
+                                                           "on_person_or_vehicle", "duplicate", "camera_overlay")
 REASON_TEXT = {rs.OUTSIDE_ROI: "outside the monitored pavement", FRAME_EDGE: "at the picture border",
                JOINT: "pavement joint pattern", BELOW: "not enough evidence", ON_PERSON: "on a person or vehicle",
-               DUPLICATE: "duplicate box", "low_confidence": "not enough evidence", "too_small": "too small",
+               DUPLICATE: "duplicate box", OVERLAY: "camera text overlay", "low_confidence": "not enough evidence", "too_small": "too small",
                "too_large": "too large", "bad_aspect_ratio": "implausible shape", "class_not_allowed": "class off",
                "class_blocked": "class off"}
 
@@ -58,6 +67,8 @@ class Rules:
     persistent_threshold: float = 0.40    # validated when seen at the same place in another screenshot
     persist_min_conf: float = 0.25        # the other screenshot's box needs at least this score
     persist_dist_frac: float = 0.008      # same place: centres within this share of the frame width
+    lowq_persistent_threshold: float = 0.30   # low-quality picture: validated when seen in another moment too
+    lowq_persist_dist_frac: float = 0.015     # low-quality picture: boxes jitter more on noisy frames
     edge_frac: float = 0.003              # box within this share of the width from a border = touching it
     max_aspect_crumpled: float = 2.0
     aspect_override_conf: float = 0.70    # a very confident box is never rejected for its shape
@@ -87,6 +98,8 @@ class Picture:
     block: Optional[dict[str, Any]] = None     # roi_service block (polygons, excluded_outside, ...)
     people: Optional[list[list[float]]] = None
     persistent: set[int] = field(default_factory=set)   # ids of dets seen in another screenshot
+    low_quality: bool = False                  # dark / grey IR / low contrast / blurry (enhance.py)
+    overlays: list[tuple[int, int, int, int]] = field(default_factory=list)   # camera text rows (overlay.py)
 
     @property
     def shape(self) -> tuple[int, ...]:
@@ -98,13 +111,17 @@ class Picture:
 
 
 def detect_candidates(engine: Any, image: np.ndarray, settings: Any, ctx: Optional[rs.RoiContext],
-                      idx: int) -> Picture:
+                      idx: int, low_quality: bool = False,
+                      overlays: Optional[list[tuple[int, int, int, int]]] = None) -> Picture:
     """Model boxes of one picture with the size / aspect / class filters and the monitored-pavement filter applied.
-    The detector sees the unchanged full frame (roi.detection_mode "filter")."""
+    The detector sees the full (improved) frame (roi.detection_mode "filter"). ``overlays``: camera text rows found on
+    the RAW picture (enhancement amplifies noise, which hides the text rows); None = find them on ``image``."""
+    from backend.service import overlay
     dets, info, block = rs.roi_detect(engine, image, settings, ctx)
     apply_filters(dets, image.shape, settings)
     rs.exclude_outside_roi(dets, ctx, image.shape, settings.roi, block)
-    return Picture(idx, image, dets, float(info.inference_ms or 0.0), block)
+    return Picture(idx, image, dets, float(info.inference_ms or 0.0), block, low_quality=low_quality,
+                   overlays=(overlays if overlays is not None else overlay.find(image)) if dets else [])
 
 
 def _alive(p: Picture) -> list[Detection]:
@@ -125,9 +142,13 @@ def _area(b: Sequence[float]) -> float:
 
 def shape_rules(p: Picture, r: Rules) -> None:
     """frame_edge and pavement_joint_pattern (no model or neighbour needed)."""
+    from backend.service import overlay
     h, w = p.shape[:2]
     tol = r.edge_frac * w
     for d in _alive(p):
+        if p.overlays and overlay.inside(d.bbox, p.overlays):
+            d.reject(OVERLAY)
+            continue
         x1, y1, x2, y2 = d.bbox
         if x1 <= tol or y1 <= tol or x2 >= w - tol or y2 >= h - tol:
             d.reject(FRAME_EDGE)
@@ -142,7 +163,7 @@ def mark_persistence(pictures: Sequence[Picture], r: Rules) -> None:
     ``persist_min_conf``) at the same place. Fixed CCTV camera: the same object keeps its pixels."""
     for p in pictures:
         w = p.shape[1] or 1
-        tol = r.persist_dist_frac * w
+        tol = (r.lowq_persist_dist_frac if p.low_quality else r.persist_dist_frac) * w
         for d in _alive(p):
             cx, cy = _centre(d.bbox)
             for q in pictures:
@@ -156,7 +177,8 @@ def mark_persistence(pictures: Sequence[Picture], r: Rules) -> None:
 
 def threshold_rule(p: Picture, r: Rules) -> None:
     for d in _alive(p):
-        ok = d.confidence >= r.single_threshold or (d.confidence >= r.persistent_threshold and id(d) in p.persistent)
+        need = r.lowq_persistent_threshold if p.low_quality else r.persistent_threshold
+        ok = d.confidence >= r.single_threshold or (d.confidence >= need and id(d) in p.persistent)
         if not ok:
             d.reject(BELOW)
 

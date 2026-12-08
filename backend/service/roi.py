@@ -53,6 +53,12 @@ SERVICE_ROI: dict[str, Any] = {
 }
 
 
+# Owner brief 2026-12-08: the pavement check never blocks detection. When the pavement cannot be found (or the found
+# region is unreliable), the bottom 60 % of the picture - where the ground is on a store-front camera, below the
+# camera's top text overlay - is checked instead (source "fallback").
+FALLBACK_POLYGONS = [{"points": [[0.0, 0.4], [1.0, 0.4], [1.0, 1.0], [0.0, 1.0]], "holes": []}]
+MAX_VOTE_FRAMES = 4                # the segmenter sees at most this many moments of a video (CPU)
+
 IDENTIFY_THRESHOLD = 0.80          # frame-signature correlation needed to recognise a calibrated camera
 MANUAL_SOURCES = ("manual", "sam_click")
 
@@ -70,6 +76,7 @@ class VideoRoi:
     obstructed: dict[int, float] = field(default_factory=dict)   # screenshot idx -> share of the region covered
     compute_ms: float = 0.0
     camera_id: str = ""                                 # calibrated camera used (given or identified)
+    fallback: bool = False                              # bottom-60 % region used: the pavement was not found
     identified: Optional[float] = None                  # signature similarity when identified from the picture
 
     @property
@@ -96,6 +103,8 @@ class VideoRoi:
         rec = self.ctx.record or {}
         if not self.active:
             return f"monitored pavement not determined ({self.reason})"
+        if self.fallback:
+            return f"pavement not found ({self.reason}) - bottom 60 % of the picture checked"
         conf = rec.get("confidence")
         src = "calibrated" if self.ctx.source in MANUAL_SOURCES else self.ctx.source
         txt = (f"monitored pavement: {src} ROI" + (f" of camera {self.camera_id}" if self.camera_id else "")
@@ -177,21 +186,20 @@ def resolve(images: dict[int, np.ndarray], camera_id: str, settings: Any,
                        identified=ident)
         out.compute_ms = round((time.perf_counter() - t0) * 1000, 1)
         return out
+    keys = sorted(images)
+    if len(keys) > MAX_VOTE_FRAMES:                      # evenly spread moments vote for the region
+        keys = [keys[round(i * (len(keys) - 1) / (MAX_VOTE_FRAMES - 1))] for i in range(MAX_VOTE_FRAMES)]
     try:
-        res = rs.build_roi(frames, r)
+        res = rs.build_roi([images[k] for k in keys], r)
     except FileNotFoundError as exc:
-        why = f"segmentation model missing: {exc}"
-        log.error("ROI: %s", why)
-        return VideoRoi(rs.RoiContext(cam, None, "none", r.on_failure, warning=why), False, "segmentation model missing")
-    except Exception as exc:  # noqa: BLE001 - a failed region means review, never a crash or a full-frame run
+        log.error("ROI: segmentation model missing: %s", exc)
+        return fallback(cam, frames[0].shape, r, "segmentation model missing", t0)
+    except Exception as exc:  # noqa: BLE001 - a failed region never blocks detection
         log.exception("ROI computation failed")
-        return VideoRoi(rs.RoiContext(cam, None, "none", r.on_failure, warning=f"ROI computation failed: {exc}"),
-                        False, f"computation failed: {type(exc).__name__}")
-    ms = round((time.perf_counter() - t0) * 1000, 1)
+        return fallback(cam, frames[0].shape, r, f"computation failed: {type(exc).__name__}", t0)
     if res.record is None:
-        why = "no pavement / outdoor ground visible"
-        return VideoRoi(rs.RoiContext(cam, None, "none", r.on_failure,
-                                      warning=f"Monitored pavement not determined ({why})"), False, why, compute_ms=ms)
+        return fallback(cam, frames[0].shape, r, "no pavement / outdoor ground visible", t0)
+    ms = round((time.perf_counter() - t0) * 1000, 1)
     rec = res.record
     conf, area = float(rec.get("confidence") or 0.0), float(rec.get("area_frac") or 0.0)
     problems = []
@@ -199,10 +207,20 @@ def resolve(images: dict[int, np.ndarray], camera_id: str, settings: Any,
         problems.append(f"confidence {conf:.2f} < {r.min_reliable_confidence:.2f}")
     if not r.min_area_frac <= area <= r.max_area_frac:
         problems.append(f"area {area:.1%} outside {r.min_area_frac:.0%}-{r.max_area_frac:.0%}")
-    reliable = not problems
-    out = VideoRoi(_context(cam, rec, "auto", reliable, r), reliable, "; ".join(problems), compute_ms=ms)
-    out.obstructed = obstruction(rec["polygons"], res.unknowns, sorted(images))
+    if problems:
+        return fallback(cam, frames[0].shape, r, "automatic region unreliable: " + "; ".join(problems), t0)
+    out = VideoRoi(_context(cam, rec, "auto", True, r), True, "", compute_ms=ms)
+    out.obstructed = obstruction(rec["polygons"], res.unknowns, keys)
     return out
+
+
+def fallback(cam: str, shape: tuple[int, ...], r: Any, why: str, t0: float) -> VideoRoi:
+    """The bottom-60 % region used when the pavement cannot be determined (never an error, never skipped)."""
+    h, w = shape[:2]
+    rec = {"polygons": copy.deepcopy(FALLBACK_POLYGONS), "confidence": None, "area_frac": 0.6,
+           "frame_size": [int(w), int(h)], "model": None, "frames_used": None}
+    ctx = _context(cam, rec, "fallback", True, r)
+    return VideoRoi(ctx, True, why, compute_ms=round((time.perf_counter() - t0) * 1000, 1), fallback=True)
 
 
 def obstruction(polygons: Sequence[dict[str, Any]], unknowns: Sequence[Optional[np.ndarray]],

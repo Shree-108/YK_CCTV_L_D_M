@@ -36,6 +36,9 @@ class InferenceSettings(_M):
     device: str = "auto"                 # auto | cpu | cuda | cuda:0 | mps
     half: bool = True                    # FP16 on CUDA only
     agnostic_nms: bool = False           # False: two different classes may overlap (packet on cardboard)
+    # extra whole-frame passes at these sizes, merged with the main pass (small / far litter gets more pixels);
+    # used on frames that are not tiled (a tiled frame is already seen near native resolution). Default: none.
+    extra_image_sizes: list[int] = Field(default_factory=list)
 
 
 class TileSettings(_M):

@@ -1,7 +1,7 @@
 # Database-free litter analysis service
 
 One backend process: **image or video + its date -> existing detection -> 11-column CSV -> S3.**
-A video contributes four screenshot entries, an image one. No database, no files kept on the server.
+A video contributes one entry per checked moment (about one per second, up to 12), an image one. No database, no files kept on the server.
 Code: `backend/service/`.
 
 ## Flow
@@ -15,19 +15,35 @@ Code: `backend/service/`.
    request, else the store listing the camera, else `default_store` (currently `cart_50`, cart id 50). Only when the
    config resolves nothing at all is the folder `cart_unassigned`. Store names / camera ids are never invented: an
    unknown name stays empty.
-4. Analysis, unchanged functions: video `media.probe` -> `plan.plan_fixed` 10/35/65/90 % -> `extract.extract` -> JPEG
-   round trip; image `cv2.imdecode` of the upload. Each picture then goes through the same
+4. Analysis (owner brief 2026-12-08, detection on every image and video, night CCTV included): video `media.probe`
+   -> `service/moments.py` (about one moment per second, max 12; in each part of the video the clearest of 3 decoded
+   frames, damaged / blank frames never used, parts much blurrier or darker than the rest dropped; sequential decode)
+   -> JPEG round trip; image `cv2.imdecode` of the upload. Each picture is then improved when it is dark / grey IR /
+   low in contrast / blurry (`service/enhance.py`: grey to one channel, gamma brightening, bilateral denoise, CLAHE,
+   unsharp mask; a good day picture is left untouched). Detection: 640 px whole frame + 1280 px whole frame, or tiles
+   on frames larger than 1280 px (`inference.extra_image_sizes`), merged. Camera text overlays ("Camera 08", the time
+   stamp) found on the raw picture are never litter (`service/overlay.py`, reason `camera_overlay`). A low-quality
+   picture may accept a box at 0.30 only when the same object is seen in another moment (single picture: 0.55).
+   ERROR only when the file cannot be opened or read (no usable picture at all): the request is refused (422). Each picture then goes through the same
    `analysis.detect_picture` -> `pipeline.detect_image` (same model, thresholds, imgsz, filters, shadow /
    physical-object validation, ROI filter, status rules).
-5. Monitored pavement ROI (`backend/service/roi.py`, see below): one region per video (voted over its four
-   screenshots) or per image. The detector sees the unchanged full frame; boxes off the pavement are excluded.
+5. Monitored pavement ROI (`backend/service/roi.py`, see below): one region per video (voted over at most four of
+   its moments) or per image. When the pavement cannot be found, or the found region is unreliable, the bottom 60 %
+   of the picture is checked instead (source `fallback`) - the pavement check never blocks detection. The detector sees the unchanged full frame; boxes off the pavement are excluded.
 6. S3 (`backend/service/documents.py`), in this order; the job is COMPLETED only after all of it:
 
-       {MM-YYYY}/{DD-MM-YYYY}/{storeKey}/output_data/{analysis_id}/screenshot_01.jpg ..   annotated (video 4, image 1)
-       {MM-YYYY}/{DD-MM-YYYY}/{storeKey}/output_data/{analysis_id}/original_01.jpg ..     as analysed
-       {MM-YYYY}/{DD-MM-YYYY}/{storeKey}/output_data/{analysis_id}/roi.json
-       {MM-YYYY}/{DD-MM-YYYY}/{storeKey}/output_data/{analysis_id}/YYYY_MM_DD.csv         individual CSV
-       {MM-YYYY}/{DD-MM-YYYY}/{storeKey}/output_data/YYYY_MM_DD_complete.csv              cumulative CSV
+       s3://<LDM_S3_BUCKET>/<LDM_S3_PREFIX>{cart}/{MM-YYYY}/{DD-MM-YYYY}/litter-detection/
+         img/{analysis_id}/screenshot_01.jpg ..   annotated (video 1-12, image 1)
+         img/{analysis_id}/original_01.jpg ..     as analysed
+         img/{analysis_id}/roi.json
+         csv/{analysis_id}/YYYY_MM_DD.csv         individual CSV
+         csv/{analysis_id}/report.csv             six-column report
+         csv/YYYY_MM_DD_complete.csv              cumulative CSV of the store and day
+
+   e.g. `s3://ai-training-bot/detection/54/12-2026/08-12-2026/litter-detection/img/...` (bucket `ai-training-bot`,
+   prefix `detection/`; the same day folder also holds other detection types such as `uniform-detection/`).
+   `{cart}` = the cart number of a `cart_<N>` store (`cart_54` -> `54`, like the source folders `training_bot/54/`).
+   The day folder = the source folder's day for an `s3_uri` input, else the analysis day (IST).
 
    Folder day = processing day (IST); individual CSV name = recording / capture day; complete CSV = processing day,
    one per store, merged with If-Match (a new day's file is rebuilt from the store's per-analysis CSVs).
@@ -57,39 +73,51 @@ History: `python -m backend.service.migrate [--apply]` copies the latest analysi
   when its ground-contact point (bottom centre) is in the region grown by 1 % of the width and >= 25 % of the box is
   inside, or >= 50 % of the box is inside (`roi.boundary_tolerance_frac`, `min_contact_overlap`, `min_mask_overlap`).
   Others become `rejected` / `outside_roi`: drawn grey without a class, listed in the remark, never counted.
-* Decisions (CSV vocabulary unchanged): reliable ROI + confirmed litter -> `litter_detected`; nothing confirmed ->
-  `clean`; region > 60 % covered by people / vehicles -> `view_blocked` (needs review); no region, or an unreliable
-  one (confidence < 0.30 or area outside 3-95 %) -> `view_blocked` "... needs review" (never clean, no full-frame
-  fallback). Detections are then listed "under review".
-* Drawing (after inference, on a copy): dark royal-blue outline, 12 % light-blue fill, the excluded area washed grey,
-  label "Monitored pavement (ROI)".
+* Decisions (owner brief 2026-12-08): confirmed litter -> `litter_detected`; nothing confirmed -> `clean`. No region,
+  or an unreliable one (confidence < 0.30 or area outside 3-95 %) -> the bottom-60 % fallback region, remark "pavement
+  not found ... bottom 60 % of the picture checked". People / vehicles covering the region no longer make an error.
+* Drawing (`service/annotate.py`, Uniform Detection style): a red-orange box per litter item with a solid "Litter N"
+  tag (bold white), one corner tag "LITTER FOUND – N ITEMS" or green "NO LITTER FOUND"; no region outline, scores or
+  technical text. Tags stay inside the picture and never cover each other.
 * `LDM_ROI=off` = the earlier full-frame service (kill switch; tests use it).
-* Cost (CPU): ~12 s per video for the four segmentations.
+* Cost (CPU): ~12 s per video for at most four segmentations.
 
 ## API
 
-`POST /api/v1/analyze` (multipart/form-data)
+`POST /api/v1/analyze` - the endpoint for scheduled (cron) callers. JSON or form fields. The file extension selects
+the analysis: an image -> the image analysis (one screenshot), a video -> the video analysis (1-12 moments). The
+request returns only after the pictures and CSVs are stored in S3 (allow a long client timeout for videos).
 
 | field | required | example |
 |---|---|---|
-| `video` | yes | `20261119_20261119163013_20261119163458_163015.mp4` (.mp4 .mov .avi .mkv .m4v .webm) |
-| `recording_date` | yes | `2026-11-19` or `2026-11-19T16:30:13` |
-| `store_id` | no | `STORE_KEY` from store_config.json |
+| `s3_uri` | one of the two | `s3://ai-training-bot/training_bot/54/12-2026/08-12-2026/counter_a0ff3a60fd5b02de.jpg` - a file already in S3 (bucket in `LDM_SOURCE_BUCKETS`). From `.../<cart>/<MM-YYYY>/<DD-MM-YYYY>/<file>`: store `cart_<cart>` (also when not in store_config.json; name left blank), capture day and result day folder |
+| `file` | one of the two | multipart upload of an image (.jpg .jpeg .png .webp .bmp) or a video (.mp4 .mov .avi .mkv .m4v .webm); `video` = earlier name |
+| `recording_date` | no | `2026-11-19` or `2026-11-19T16:30:13`; else the S3 day folder, the NVR file name's time, or the analysis date (marked) |
+| `store_id` | no | `cart_54` or `54` (must match the cart folder of `s3_uri`); default `default_store` |
 | `camera_id` | no | `CAM_A` |
+
+```bash
+curl -sS -X POST http://127.0.0.1:8000/api/v1/analyze -H "Content-Type: application/json"   -d '{"s3_uri": "s3://ai-training-bot/training_bot/54/12-2026/08-12-2026/counter_a0ff3a60fd5b02de.jpg"}'
+curl -sS -X POST http://127.0.0.1:8000/api/v1/analyze -F "file=@/path/to/20261208_..._163015.mp4" -F "store_id=cart_50"
+```
+
+Extra errors for `s3_uri`: 403 bucket not allowed, 404 object missing, 422 path points into the results / store_id
+contradicts the cart folder, 503 the object cannot be read. The source object is only read, never changed.
 
 200 response (abridged):
 
 ```json
-{"status": "completed", "video": "20261119_…_163015.mp4", "recording_days": ["2026-11-19"],
- "store": {"storeKey": "", "cartId": "", "storeName": "", "registered": false},
- "s3": [{"bucket": "yk-litter-detection-data", "key": "unassigned/2026_11_19.csv",
-         "uri": "s3://yk-litter-detection-data/unassigned/2026_11_19.csv",
-         "written": true, "added": 4, "duplicates": 0, "totalEntries": 8}],
- "entries": [{"capturedAt": "2026-11-19T16:30:41+05:30", "cameraId": "", "imageName": "…_s1.jpg",
-              "litterClass": "", "confidenceScore": "", "detectionStatus": "clean", "remark": "…",
-              "storeName": "", "sourceFile": "…_163015.mp4"}],
- "screenshots": [{"idx": 1, "outcome": "NO_LITTER", "counts": {…}, "detections": [ … ]}],
- "timings_ms": {"probe": …, "extract": …, "detect": …, "total": …, "request_total": …}}
+{"status": "success", "kind": "video", "job_id": "…_d263c1f263", "file": "20261208_…_163015.mp4",
+ "message": "Video 20261208_…_163015.mp4 analysed (4 screenshot(s), 1 with litter); annotated image(s) and CSV stored in s3://ai-training-bot/detection/50/12-2026/08-12-2026/litter-detection/",
+ "store": {"storeKey": "cart_50", "cartId": "50", "storeName": ""},
+ "s3": {"bucket": "ai-training-bot",
+        "img_folder": "detection/50/12-2026/08-12-2026/litter-detection/img/<analysis_id>/",
+        "csv_folder": "detection/50/12-2026/08-12-2026/litter-detection/csv/<analysis_id>/",
+        "screenshots": ["…/img/<analysis_id>/screenshot_01.jpg", "…"], "originals": ["…"],
+        "report_csv": "…/csv/<analysis_id>/report.csv", "individual_csv": "…/csv/<analysis_id>/2026_12_08.csv",
+        "complete_csv": "detection/50/12-2026/08-12-2026/litter-detection/csv/2026_12_08_complete.csv",
+        "complete_total_entries": 12, "complete_added": 4},
+ "entries": [ … ], "screenshots": [{"idx": 1, "outcome": "LITTER_DETECTED", … }], "duration_sec": 41.2}
 ```
 
 Errors: 422 invalid input / no usable recording time / unreadable video (nothing stored), 413 too large,
@@ -99,6 +127,11 @@ as stored).
 `POST /api/images` (multipart: `file` .jpg/.jpeg/.png/.webp/.bmp up to `LDM_MAX_IMAGE_MB`, `capture_date`
 `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM[:SS]`, optional `store_id`, `camera_id`) -> 201 `{job_id}`; poll
 `GET /api/sampled/jobs/{job_id}` (same job as a video, `kind: "image"`, one frame).
+
+`POST /api/images` and `POST /api/sampled/media` also take an optional `captured_date` (`YYYY-MM-DD`, not in the
+future): the Analysis page's "Captured date" (today by default). It is the day the result is filed under (S3 day
+folder; capturedAt when the file carries no recording time). Without it the analysis day (IST) is used.
+`GET /api/sampled/jobs/{id}/frames/{n}/annotated.jpg|original.jpg`: n = 1-12.
 
 `GET /api/v1/reports/complete.csv` -> `YYYY_MM_DD_complete.csv` (export date, India time): the rows of every store's
 complete CSV of the day, same 11 columns. `GET /api/v1/health` -> model, ROI (model, loaded, mode), S3 target,
@@ -110,8 +143,9 @@ default store, `"database": null`. `GET /api/sampled/jobs/{id}/frames/{n}/origin
 |---|---|---|
 | AWS credentials | standard chain | env (`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`), `~/.aws` profile (`AWS_PROFILE`) or IAM role; `.env` is read if present |
 | `AWS_REGION` | `ap-south-1` | |
-| `LDM_S3_BUCKET` | `yk-litter-detection-data` | |
-| `LDM_S3_PREFIX` | *(empty)* | root folder for the documents (tests used `_service_test/`) |
+| `LDM_S3_BUCKET` | `yk-litter-detection-data` | `.env`: `ai-training-bot` |
+| `LDM_S3_PREFIX` | *(empty)* | root folder for the documents; `.env`: `detection/` |
+| `LDM_SOURCE_BUCKETS` | the output bucket | buckets an `s3_uri` may read from (comma separated) |
 | `LDM_MODEL_PATH` | `models/litter_yolo/v3_store_cctv/best.pt` | production weights (read only) |
 | `LDM_STORE_CONFIG` | `config/store_config.json` | store master data |
 | `LDM_MAX_UPLOAD_MB` | `2048` | video upload limit |

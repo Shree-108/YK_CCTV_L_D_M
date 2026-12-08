@@ -2,6 +2,8 @@
 S3, sqlite3 made unusable, no files left behind. Store: config/store_config.json (default_store cart_50)."""
 from __future__ import annotations
 
+import base64
+import hashlib
 import datetime as dt
 import shutil
 import sqlite3
@@ -23,7 +25,7 @@ SIX = "store_id,camera_id,timestamp,litter_class,confidence_score,detection_stat
 
 def out_dir() -> str:
     d = docs.today()
-    return f"{PFX}{d:%m-%Y}/{d:%d-%m-%Y}/cart_50/output_data/"
+    return f"{PFX}50/{d:%m-%Y}/{d:%d-%m-%Y}/litter-detection/"
 
 
 @pytest.fixture
@@ -84,25 +86,26 @@ def _complete_total(fake) -> int:
 def test_three_videos_each_folder_and_complete_accumulates(svc, make_video):
     client, fake, s = svc
     before_tmp = {p.name for p in Path(tempfile.gettempdir()).glob("ldm_job_*")}
-    folders = []
+    folders, csv_folders = [], []
     for i, v in enumerate(_videos(make_video, 3), start=1):
         r = _upload(client, v)
         assert r.status_code == 201, r.text
         j = _wait(client, r.json()["job_id"])
         assert j["state"] == "done" and j["lifecycle"] == "COMPLETED" and j["mode"] == "auto", j.get("error")
         assert j["kind"] == "video" and j["store_id"] == "cart_50" and j["store"]["cartId"] == "50"
-        assert len(j["frames"]) == 4 and all(f["annotated_url"] for f in j["frames"])
-        folder = j["s3"]["folder"]
-        assert folder == f"{out_dir()}{j['analysis_id']}/"
+        assert len(j["frames"]) == 8 and all(f["annotated_url"] for f in j["frames"])   # 8 s -> 8 moments
+        folder, cf = j["s3"]["folder"], j["s3"]["csv_folder"]
+        assert folder == f"{out_dir()}img/{j['analysis_id']}/" and cf == f"{out_dir()}csv/{j['analysis_id']}/"
         keys = sorted(k for k in fake.objs if k.startswith(folder))
-        assert keys == sorted([f"{folder}screenshot_0{n}.jpg" for n in range(1, 5)]
-                              + [f"{folder}original_0{n}.jpg" for n in range(1, 5)] + [f"{folder}2026_11_19.csv",
-                                                                                        f"{folder}report.csv"])
-        assert fake.objs[f"{folder}report.csv"].decode().splitlines()[0] == SIX
+        assert keys == sorted([f"{folder}screenshot_0{n}.jpg" for n in range(1, 9)]
+                              + [f"{folder}original_0{n}.jpg" for n in range(1, 9)])
+        assert sorted(k for k in fake.objs if k.startswith(cf)) == [f"{cf}2026_11_19.csv", f"{cf}report.csv"]
+        assert fake.objs[f"{cf}report.csv"].decode().splitlines()[0] == SIX
         snapshot = {k: fake.objs[k] for f in folders for k in fake.objs if k.startswith(f)}
         folders.append(folder)
-        assert j["s3"]["complete"]["totalEntries"] == 4 * i                       # 4, 8, 12
-        assert j["s3"]["complete"]["key"] == f"{out_dir()}{docs.today():%Y_%m_%d}_complete.csv"
+        csv_folders.append(cf)
+        assert j["s3"]["complete"]["totalEntries"] == 8 * i                       # 8, 16, 24
+        assert j["s3"]["complete"]["key"] == f"{out_dir()}csv/{docs.today():%Y_%m_%d}_complete.csv"
         assert {k: fake.objs[k] for k in snapshot} == snapshot                    # earlier folders unchanged
         assert all(f["annotated_url"].startswith(f"/api/sampled/jobs/{j['analysis_id']}/") for f in j["frames"])
         img = client.get(j["frames"][0]["annotated_url"])
@@ -115,12 +118,12 @@ def test_three_videos_each_folder_and_complete_accumulates(svc, make_video):
     assert table["columns"] == SIX.split(",") and table["total"] == sum(table["summary"].values())
     assert {r["detection_status"] for r in table["rows"]} <= {"LITTER_DETECTED", "NO_LITTER_DETECTED"}
     six = client.get(f"/api/detect/video/{j['id']}/report", params={"format": "csv"})
-    assert six.content == fake.objs[f"{folders[-1]}report.csv"]
+    assert six.content == fake.objs[f"{csv_folders[-1]}report.csv"]
     doc = client.get(f"/api/detect/video/{j['id']}/report", params={"format": "document"})
     assert doc.headers["content-disposition"] == 'attachment; filename="2026_11_19.csv"'
     assert '"cart_50",50,' in doc.text.replace("cart_50,50,", '"cart_50",50,')
     checks = client.get("/api/results/checks", params={"limit": 50}).json()
-    assert checks["total"] == 12 and len(checks["rows"]) == 12 and checks["summary"]["total"] == 12
+    assert checks["total"] == 24 and len(checks["rows"]) == 24 and checks["summary"]["total"] == 24
     assert {r["store_key"] for r in checks["rows"]} == {"cart_50"}
     assert {r["detection_status"] for r in checks["rows"]} <= {"LITTER_DETECTED", "NO_LITTER_DETECTED", "ERROR"}
     comp = client.get("/api/results/document.csv")
@@ -128,13 +131,13 @@ def test_three_videos_each_folder_and_complete_accumulates(svc, make_video):
     assert lines[0] == SIX and int(comp.headers["x-report-entries"]) == len(lines) - 1
     judged = sum(1 for r in checks["rows"] if r["detection_status"] != "ERROR")
     assert len(lines) - 1 >= judged                       # >= one row per analysed screenshot, none for errors
-    assert client.get("/api/v1/reports/complete.csv").headers["x-report-entries"] == "12"   # 11-column document
+    assert client.get("/api/v1/reports/complete.csv").headers["x-report-entries"] == "24"   # 11-column document
     # duplicate submission: same analysis folder, nothing added, nothing rewritten
     n_objs = len(fake.objs)
     r = _upload(client, _videos(make_video, 1)[0])
     j = _wait(client, r.json()["job_id"])
     assert j["s3"]["folder"] == folders[0]
-    assert j["s3"]["complete"]["written"] is False and j["s3"]["complete"]["totalEntries"] == 12
+    assert j["s3"]["complete"]["written"] is False and j["s3"]["complete"]["totalEntries"] == 24
     assert len(fake.objs) == n_objs
     # health endpoints stay for deployment checks (not shown in the UI)
     sh = client.get("/api/system/health").json()
@@ -149,14 +152,14 @@ def test_three_videos_each_folder_and_complete_accumulates(svc, make_video):
     s.images.clear()
     for jid in (j["id"], j["analysis_id"]):
         j2 = client.get(f"/api/sampled/jobs/{jid}").json()
-        assert j2["state"] == "done" and len(j2["frames"]) == 4 and j2["analysis_id"] == j["analysis_id"]
+        assert j2["state"] == "done" and len(j2["frames"]) == 8 and j2["analysis_id"] == j["analysis_id"]
         assert client.get(j2["frames"][0]["annotated_url"]).status_code == 200
         assert client.get(j2["frames"][0]["original_url"]).status_code == 200  # original served from S3
 
 
 @needs_v3
-def test_image_video_image_accumulate_1_5_6(svc, make_video, tmp_path):
-    """Owner acceptance: empty baseline, one image, one video, another image -> complete CSV 1, 5, 6 entries."""
+def test_image_video_image_accumulate_1_9_10(svc, make_video, tmp_path):
+    """Owner acceptance: empty baseline, one image, one 8 s video (8 moments), another image -> complete CSV 1, 9, 10 entries."""
     client, fake, s = svc
     second = tmp_path / "second.png"
     cv2.imwrite(str(second), cv2.flip(cv2.imread(str(FIXTURE_IMAGE)), 1))
@@ -170,13 +173,13 @@ def test_image_video_image_accumulate_1_5_6(svc, make_video, tmp_path):
         assert _complete_total(fake) == totals[-1]
         ind = j["s3"]["individual_csv"]
         assert ind.startswith(out_dir()) and len(docs.parse(fake.objs[ind].decode(), ind)[0]["entries"]) == \
-            (1 if kind == "image" else 4)
-    assert totals == [1, 5, 6]
+            (1 if kind == "image" else 8)
+    assert totals == [1, 9, 10]                                    # the 8 s video gives 8 moments
     checks = client.get("/api/results/checks", params={"limit": 50}).json()
-    assert checks["total"] == 6
+    assert checks["total"] == 10
     comp = client.get("/api/results/document.csv")
     assert comp.text.splitlines()[0] == SIX
-    assert client.get("/api/v1/reports/complete.csv").headers["x-report-entries"] == "6"
+    assert client.get("/api/v1/reports/complete.csv").headers["x-report-entries"] == "10"
     assert not [k for k in fake.objs if "cart_unassigned" in k]
 
 
@@ -189,14 +192,15 @@ def test_image_analysis_outputs_roi_and_detections(svc):
     assert j["state"] == "done" and j["kind"] == "image" and j["lifecycle"] == "COMPLETED", j.get("error")
     assert j["summary"]["screenshots_planned"] == 1 and len(j["frames"]) == 1
     f = j["frames"][0]
-    folder = j["s3"]["folder"]
-    assert folder.startswith(out_dir())
-    assert sorted(k for k in fake.objs if k.startswith(folder)) == sorted(
-        [f"{folder}screenshot_01.jpg", f"{folder}original_01.jpg", f"{folder}2026_12_01.csv", f"{folder}report.csv"])
+    folder, cf = j["s3"]["folder"], j["s3"]["csv_folder"]
+    assert folder.startswith(f"{out_dir()}img/") and cf.startswith(f"{out_dir()}csv/")
+    assert sorted(k for k in fake.objs if k.startswith(folder)) == [f"{folder}original_01.jpg",
+                                                                    f"{folder}screenshot_01.jpg"]
+    assert sorted(k for k in fake.objs if k.startswith(cf)) == [f"{cf}2026_12_01.csv", f"{cf}report.csv"]
     assert fake.objs[f"{folder}original_01.jpg"] == FIXTURE_IMAGE.read_bytes()     # the uploaded JPEG, unchanged
     assert client.get(f["annotated_url"]).content == fake.objs[f"{folder}screenshot_01.jpg"]
     assert client.get(f["original_url"]).content == FIXTURE_IMAGE.read_bytes()
-    (row,) = docs.parse(fake.objs[f"{folder}2026_12_01.csv"].decode(), "x")
+    (row,) = docs.parse(fake.objs[f"{cf}2026_12_01.csv"].decode(), "x")
     (e,) = row["entries"]
     assert row["storeKey"] == "cart_50" and row["cartId"] == 50 and row["storeName"] == ""
     assert e["capturedAt"] == "2026-12-01T00:00:00+05:30" and "time of day not given" in e["remark"]
@@ -219,9 +223,10 @@ def test_image_uses_the_same_detection_pipeline(svc):
     from backend.service.analysis import analyse_pictures
     client, fake, s = svc
     j = _wait(client, _upload_image(client, FIXTURE_IMAGE).json()["job_id"])
-    img = cv2.imread(str(FIXTURE_IMAGE))
+    from backend.service import enhance
+    img, q = enhance.enhance(cv2.imread(str(FIXTURE_IMAGE)))             # the service improves a poor picture first
     vroi = service_roi.resolve({1: img}, "", s.settings, s.roi_store)
-    res, _ = analyse_pictures(s.engine, {1: img}, s.settings, vroi, s.rules)
+    res, _ = analyse_pictures(s.engine, {1: img}, s.settings, vroi, s.rules, {1: q.low})
     want = [(d.cls_name, round(float(d.confidence), 4), [round(float(v), 1) for v in d.bbox])
             for d in res[1].validated] if j["frames"][0]["outcome"] != "ERROR" else []
     got = [(d["class"], round(float(d["confidence"]), 4), [round(float(v), 1) for v in d["bbox"]])
@@ -249,8 +254,8 @@ def test_reanalysis_with_changed_pictures_gets_a_new_folder(svc, make_video, mon
     assert j2["s3"]["folder"] != j1["s3"]["folder"] and j2["analysis_id"] != j1["analysis_id"]
     assert {k: fake.objs[k] for k in before if not k.endswith("_complete.csv")} == \
         {k: v for k, v in before.items() if not k.endswith("_complete.csv")}
-    assert j2["s3"]["complete"]["totalEntries"] == 4 and _complete_total(fake) == 4
-    assert client.get("/api/results/checks").json()["total"] == 4
+    assert j2["s3"]["complete"]["totalEntries"] == 8 and _complete_total(fake) == 8
+    assert client.get("/api/results/checks").json()["total"] == 8
 
 
 @needs_v3
@@ -286,7 +291,7 @@ def test_upload_without_date_or_store_uses_analysis_date_and_default_store(svc, 
     recording timestamp. A verified recording time (NVR file name) is still used as capturedAt."""
     client, fake, s = svc
     today = docs.today()
-    img = np.full((360, 640, 3), 120, np.uint8)
+    img = cv2.imread(str(FIXTURE_IMAGE))
     r = _upload(client, make_video([img, cv2.flip(img, 1)] * 2, repeat=10, name="clip.mp4"))      # no date anywhere
     assert r.status_code == 201 and r.json()["analysis_date"] == today.isoformat()
     j = _wait(client, r.json()["job_id"])
@@ -297,7 +302,7 @@ def test_upload_without_date_or_store_uses_analysis_date_and_default_store(svc, 
     entries = s.jobs[j["id"]]["entries"]
     assert {e["capturedAt"] for e in entries} == {f"{today.isoformat()}T00:00:00+05:30"}
     assert all("NOT a recording timestamp" in e["remark"] for e in entries)
-    assert _complete_total(fake) == 4
+    assert _complete_total(fake) == 8
 
     ri = client.post("/api/images", files={"file": (FIXTURE_IMAGE.name, FIXTURE_IMAGE.read_bytes(), "image/jpeg")})
     assert ri.status_code == 201
@@ -305,14 +310,14 @@ def test_upload_without_date_or_store_uses_analysis_date_and_default_store(svc, 
     assert ji["state"] == "done" and ji["s3"]["folder"].startswith(out_dir())
     (e,) = s.jobs[ji["id"]]["entries"]
     assert e["capturedAt"] == f"{today.isoformat()}T00:00:00+05:30" and "NOT a recording timestamp" in e["remark"]
-    assert _complete_total(fake) == 5                                        # the complete CSV keeps accumulating
+    assert _complete_total(fake) == 9                                        # the complete CSV keeps accumulating
 
     nvr = _videos(make_video, 1)[0]                                          # verified recording time in the name
     jn = _wait(client, _upload(client, nvr).json()["job_id"])
     assert jn["state"] == "done" and jn["s3"]["folder"].startswith(out_dir())
     assert all(e["capturedAt"].startswith("2026-11-19T16:30") for e in s.jobs[jn["id"]]["entries"])
     assert not any("NOT a recording timestamp" in e["remark"] for e in s.jobs[jn["id"]]["entries"])
-    assert _complete_total(fake) == 9
+    assert _complete_total(fake) == 17
 
 
 def test_analysis_date_is_assigned_at_upload_and_used_for_the_s3_folder(svc, monkeypatch):
@@ -328,3 +333,96 @@ def test_analysis_date_is_assigned_at_upload_and_used_for_the_s3_folder(svc, mon
     assert appmod.public_job(s.jobs[job["id"]])["analysis_date"] == "2026-12-02"
     s.jobs.pop(job["id"])
     shutil.rmtree(tmp, ignore_errors=True)
+
+
+@needs_v3
+def test_cron_analyze_picks_image_or_video_and_stores_img_and_csv(svc, make_video):
+    """POST /api/v1/analyze (the cron endpoint): one field ``file``; the extension selects the image analysis or the
+    video analysis; it answers only after the pictures and CSVs are in S3 under litter-detection/img and /csv."""
+    client, fake, s = svc
+    with open(FIXTURE_IMAGE, "rb") as f:
+        r = client.post("/api/v1/analyze", data={"recording_date": "2026-12-01T09:15:00"},
+                        files={"file": (FIXTURE_IMAGE.name, f, "image/jpeg")})
+    assert r.status_code == 200, r.text
+    b = r.json()
+    assert b["status"] == "success" and b["kind"] == "image" and len(b["screenshots"]) == 1
+    assert b["message"].startswith("Image ") and f"s3://{s.target.bucket}/{out_dir()}" in b["message"]
+    assert b["s3"]["img_folder"].startswith(f"{out_dir()}img/") and b["s3"]["csv_folder"].startswith(f"{out_dir()}csv/")
+    assert all(k in fake.objs for k in b["s3"]["screenshots"] + [b["s3"]["individual_csv"], b["s3"]["report_csv"],
+                                                                 b["s3"]["complete_csv"]])
+    assert b["s3"]["complete_csv"] == f"{out_dir()}csv/{docs.today():%Y_%m_%d}_complete.csv"
+
+    video = _videos(make_video, 1)[0]
+    with open(video, "rb") as f:                                   # no date: taken from the NVR file name
+        r = client.post("/api/v1/analyze", files={"file": (video.name, f, "video/mp4")})
+    assert r.status_code == 200, r.text
+    b = r.json()
+    assert b["status"] == "success" and b["kind"] == "video" and len(b["screenshots"]) == 8
+    assert len(b["s3"]["screenshots"]) == 8 and all(k.startswith(b["s3"]["img_folder"]) for k in b["s3"]["screenshots"])
+    assert b["s3"]["complete_total_entries"] == 9 and _complete_total(fake) == 9
+    # the job is readable again from S3 after a restart (img/ and csv/ folders are paired)
+    s.jobs.clear()
+    s.images.clear()
+    j = client.get(f"/api/sampled/jobs/{b['job_id']}").json()
+    assert j["state"] == "done" and j["s3"]["folder"] == b["s3"]["img_folder"]
+    assert j["s3"]["report_csv"] == b["s3"]["report_csv"]
+    assert client.get(j["frames"][0]["annotated_url"]).content == fake.objs[b["s3"]["screenshots"][0]]
+
+    n = len(fake.objs)
+    assert client.post("/api/v1/analyze", files={"file": ("notes.txt", b"x", "text/plain")}).status_code == 422
+    assert client.post("/api/v1/analyze", data={"recording_date": "yesterday"},
+                       files={"file": ("a.jpg", FIXTURE_IMAGE.read_bytes(), "image/jpeg")}).status_code == 422
+    assert client.post("/api/v1/analyze").status_code == 422
+    assert len(fake.objs) == n                                     # refused requests store nothing
+
+
+@needs_v3
+def test_cron_analyze_from_s3_path_uses_its_cart_and_day(svc):
+    """The cron sends only the S3 path of a cart photo: training_bot/<cart>/<MM-YYYY>/<DD-MM-YYYY>/<file>. The cart
+    (also one not in store_config.json) and the day come from the path; results land in <cart>/<MM-YYYY>/<DD-MM-YYYY>/
+    litter-detection/{img,csv}/ of the output prefix."""
+    client, fake, s = svc
+    src = "training_bot/54/12-2026/08-12-2026/counter_a0ff3a60fd5b02de.jpg"
+    fake.put_object(Bucket="x", Key=src, Body=FIXTURE_IMAGE.read_bytes(), ContentType="image/jpeg",
+                    ChecksumSHA256=base64.b64encode(hashlib.sha256(FIXTURE_IMAGE.read_bytes()).digest()).decode())
+    uri = f"s3://{s.target.bucket}/{src}"
+    r = client.post("/api/v1/analyze", json={"s3_uri": uri})
+    assert r.status_code == 200, r.text
+    b = r.json()
+    base = f"{PFX}54/12-2026/08-12-2026/litter-detection/"
+    assert b["status"] == "success" and b["kind"] == "image" and b["source"] == uri
+    assert b["analysis_date"] == "2026-12-08" and b["store"]["storeKey"] == "cart_54" and b["store"]["cartId"] == "54"
+    assert b["store"]["storeName"] == ""                                      # never invented
+    assert b["s3"]["img_folder"].startswith(f"{base}img/counter_a0ff3a60fd5b02de_")
+    assert b["s3"]["complete_csv"] == f"{base}csv/2026_12_08_complete.csv"
+    assert b["entries"][0]["capturedAt"].startswith("2026-12-08T")           # the day of the source folder
+    assert b["entries"][0]["sourceFile"] == "counter_a0ff3a60fd5b02de.jpg"
+    assert fake.objs[b["s3"]["screenshots"][0]][:2] == b"\xff\xd8"
+    assert fake.objs[src] == FIXTURE_IMAGE.read_bytes()                       # the source is never changed
+    assert not [k for k in fake.objs if k.startswith(f"{PFX}50/")]          # not filed under the default cart
+    # a repeated cron call is idempotent: same folder, nothing added
+    r2 = client.post("/api/v1/analyze", data={"s3_uri": uri})               # form fields work as well as JSON
+    assert r2.status_code == 200 and r2.json()["s3"]["img_folder"] == b["s3"]["img_folder"]
+    assert r2.json()["s3"]["complete_added"] == 0 and r2.json()["s3"]["complete_total_entries"] == 1
+
+    n = len(fake.objs)
+    bad = [({"s3_uri": "s3://someone-elses-bucket/" + src}, 403),
+           ({"s3_uri": uri.replace("counter_", "missing_")}, 404),
+           ({"s3_uri": uri, "store_id": "cart_50"}, 422),                    # contradicts the cart folder
+           ({"s3_uri": uri.replace(".jpg", ".txt")}, 422),
+           ({"s3_uri": f"s3://{s.target.bucket}/{b['s3']['screenshots'][0]}"}, 422),   # a result, not a source
+           ({}, 422)]
+    for body, code in bad:
+        assert client.post("/api/v1/analyze", json=body).status_code == code, body
+    assert len(fake.objs) == n                                               # refused requests store nothing
+
+
+def test_captured_date_is_checked_before_the_upload(svc):
+    """The Analysis page's "Captured date": a bad or future date is refused before anything is kept."""
+    client, fake, s = svc
+    future = (docs.today() + __import__("datetime").timedelta(days=1)).isoformat()
+    for bad in ("2026-13-45", "08-12-2026", future):
+        r = client.post("/api/images", data={"captured_date": bad},
+                        files={"file": (FIXTURE_IMAGE.name, FIXTURE_IMAGE.read_bytes(), "image/jpeg")})
+        assert r.status_code == 422, (bad, r.text)
+    assert fake.objs == {} and not s.jobs

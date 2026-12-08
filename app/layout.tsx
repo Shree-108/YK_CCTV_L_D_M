@@ -3,11 +3,11 @@ import { headers } from 'next/headers'
 import './globals.css'
 import { AppProvider } from '@/frontend/stores/app'
 import { AppShell } from '@/frontend/components/shell/AppShell'
-import { BRAND, MODULE_NAME } from '@/frontend/lib/module'
 
+// One browser tab title on every page (owner brief 2026-12-08): no page sets its own title.
 export const metadata: Metadata = {
-  title: { default: `${BRAND} | ${MODULE_NAME}`, template: `%s · ${BRAND}` },
-  description: 'CCTV litter detection: live monitoring, alert investigation, model evaluation and dataset management.',
+  title: 'Litter Detection Model',
+  description: 'Check photos and videos for litter.',
   icons: { icon: [{ url: '/ldm/icon.svg', type: 'image/svg+xml' }] },
 }
 

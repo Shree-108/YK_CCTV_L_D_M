@@ -7,6 +7,18 @@ const nextConfig = {
   // The browser calls the API same-origin at /ldm-api/... In production Nginx answers those requests before they
   // reach Next.js; this rewrite only serves them when Next.js is used directly (npm run dev, the Windows launchers).
   // LDM_API_ORIGIN is read on the server at build/start time only; it never reaches the browser.
+  // Two-page app (owner brief 2026-12-08): Analysis (/) and Result (/result). Every earlier page redirects to one of
+  // them, so no retired page (with technical or version details) is reachable. The pages stay in the code.
+  async redirects() {
+    const toResult = ['/checks', '/alerts', '/results', '/reports', '/history', '/analytics']
+    const toAnalysis = ['/detect/:path*', '/upload', '/system', '/settings', '/cameras', '/live', '/live-cctv', '/help',
+      '/test-lab', '/model-lab', '/models', '/experiments', '/evaluation', '/datasets', '/ground-truth',
+      '/hard-examples', '/labeling', '/voice', '/voice/:path*']
+    return [
+      ...toResult.map((source) => ({ source, destination: '/result', permanent: false })),
+      ...toAnalysis.map((source) => ({ source, destination: '/', permanent: false })),
+    ]
+  },
   async rewrites() {
     const api = (process.env.LDM_API_ORIGIN || 'http://127.0.0.1:8000').replace(/\/$/, '')
     return [{ source: '/ldm-api/:path*', destination: `${api}/:path*`, basePath: false }]

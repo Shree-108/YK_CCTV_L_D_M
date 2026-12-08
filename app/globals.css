@@ -12,6 +12,7 @@
 [data-theme='dark'] {
   color-scheme: dark;
   --bg: #0a0a0a;
+  --sidebar: #0e0e0e;
   --panel: #131313;
   --panel-2: #181818;
   --elev: #1e1e1e;
@@ -35,6 +36,7 @@
   --focus: #f5f5f5;
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   --video-bg: #050505;
+  --glow: 0 0 0 1px rgba(255, 255, 255, 0.16), 0 0 24px rgba(255, 255, 255, 0.04);
   --logo-filter: none;
 }
 
@@ -64,6 +66,8 @@
   --focus: #111111;
   --shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 8px 24px rgba(16, 24, 40, 0.08);
   --video-bg: #0b0d10;
+  --sidebar: #ffffff;
+  --glow: 0 0 0 1px rgba(17, 17, 17, 0.25);
   --logo-filter: invert(1);
 }
 
@@ -90,11 +94,12 @@
   --color-info-bg: var(--info-bg);
   --color-exp-bg: var(--exp-bg);
   --color-video: var(--video-bg);
+  --color-sidebar: var(--sidebar);
   --font-sans: 'Inter', 'Inter var', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', 'Cascadia Mono', Consolas, monospace;
   --radius-sm: 4px;
   --radius-md: 7px;
-  --radius-lg: 12px;
+  --radius-lg: 14px;
 }
 
 @layer base {

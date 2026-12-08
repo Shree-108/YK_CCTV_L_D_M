@@ -106,38 +106,38 @@ def test_seeded_growth_needs_outdoor_ground():
 def test_litter_off_the_pavement_is_excluded_not_counted(make_video, tmp_path):
     a, eng = run(make_video, tmp_path, [(100, 30, 150, 80, 0.9)])        # only on the shop shelves
     assert eng.seen and all(s.shape == (360, 640, 3) for s in eng.seen)   # unchanged full frame to the detector
-    assert [e["detectionStatus"] for e in a.entries] == ["clean"] * 4
+    assert [e["detectionStatus"] for e in a.entries] == ["clean"] * 8          # 8 s video: 8 moments
     assert not any("outside" in e["remark"] for e in a.entries)          # rejected boxes are not reported
     assert all(e["litterClass"] == "" for e in a.entries)
     assert a.roi["applied"] and a.roi["reliable"] and a.roi["polygons"]
     shot = a.screenshots[0]
     assert shot["outcome"] == "NO_LITTER_DETECTED" and shot["roi"]["dropped_outside"] == 1
     assert shot["detections"] == [] and shot["rejected"] == {"outside_roi": 1}    # never shown / counted
-    assert set(a.originals) == {1, 2, 3, 4} and all(b[:2] == b"\xff\xd8" for b in a.originals.values())
+    assert set(a.originals) == set(range(1, 9)) and all(b[:2] == b"\xff\xd8" for b in a.originals.values())
 
 
 def test_litter_on_and_across_the_pavement_edge_is_detected(make_video, tmp_path):
     a, _ = run(make_video, tmp_path, [(100, 250, 150, 300, 0.9), (300, TOP - 20, 350, TOP + 30, 0.8)])
-    assert [e["detectionStatus"] for e in a.entries] == ["litter_detected"] * 4
+    assert [e["detectionStatus"] for e in a.entries] == ["litter_detected"] * 8
     assert all(e["remark"].startswith("2 litter objects") for e in a.entries)
 
 
-def test_same_roi_on_all_four_screenshots(make_video, tmp_path):
+def test_same_roi_on_every_moment_voted_over_at_most_four(make_video, tmp_path):
     a, _ = run(make_video, tmp_path, [])
     polys = [json.dumps(s["roi"]["polygons"]) for s in a.screenshots]
     assert len(set(polys)) == 1 and a.roi["frames_used"] == 4
 
 
-def test_no_pavement_is_an_error_not_clean_and_no_full_frame_fallback(make_video, tmp_path):
+def test_no_pavement_checks_the_bottom_60_percent_never_an_error(make_video, tmp_path):
+    """Owner brief 2026-12-08: the pavement check never blocks detection (night CCTV was 'NOT ANALYSED')."""
     rng = np.random.default_rng(1)                 # textured shop interior, no pavement anywhere
     shop = np.clip(np.array((40, 80, 160), np.float32) + rng.normal(0, 8, (360, 640, 3)), 0, 255).astype(np.uint8)
-    a, eng = run(make_video, tmp_path, [(100, 30, 150, 80, 0.9)], frame=shop)
-    assert eng.seen == []                                                  # the detector never ran on the full frame
-    assert [e["detectionStatus"] for e in a.entries] == ["view_blocked"] * 4
-    assert all("monitored pavement not determined" in e["remark"] for e in a.entries)
-    assert all(s["outcome"] == "ERROR" and s["error_type"] == "no_monitored_pavement" for s in a.screenshots)
-    assert not any("review" in e["remark"] or "possible" in e["remark"] for e in a.entries)
-    assert a.roi["applied"] is False and a.roi["reliable"] is False
+    a, eng = run(make_video, tmp_path, [(100, 30, 150, 80, 0.9), (300, 250, 350, 300, 0.9)], frame=shop)
+    assert eng.seen                                                        # the detector always runs
+    assert [e["detectionStatus"] for e in a.entries] == ["litter_detected"] * 8   # the top box is above the region
+    assert all("bottom 60 %" in e["remark"] for e in a.entries)
+    assert not any(s["outcome"] == "ERROR" for s in a.screenshots)
+    assert a.roi["applied"] and a.roi["source"] == "fallback" and a.roi["polygons"][0]["points"][0] == [0.0, 0.4]
 
 
 def run_image(tmp_path, boxes, frame=None, capture="2026-12-01T09:00:00"):
@@ -166,18 +166,18 @@ def test_image_gets_the_same_pavement_roi_and_validation(tmp_path):
     assert a.store_key == "cart_50" and a.cart_id == "50" and a.store_source == "default"
 
 
-def test_image_without_pavement_is_an_error(tmp_path):
+def test_image_without_pavement_is_still_checked(tmp_path):
     rng = np.random.default_rng(1)
     shop = np.clip(np.array((40, 80, 160), np.float32) + rng.normal(0, 8, (360, 640, 3)), 0, 255).astype(np.uint8)
     a, eng = run_image(tmp_path, [(100, 30, 150, 80, 0.9)], frame=shop)
-    assert eng.seen == [] and a.entries[0]["detectionStatus"] == "view_blocked"
-    assert "monitored pavement not determined" in a.entries[0]["remark"] and a.screenshots[0]["outcome"] == "ERROR"
+    assert eng.seen and a.entries[0]["detectionStatus"] == "clean"        # the only box is above the bottom 60 %
+    assert "bottom 60 %" in a.entries[0]["remark"] and a.screenshots[0]["outcome"] == "NO_LITTER_DETECTED"
 
 
 def test_kill_switch_restores_full_frame(make_video, tmp_path, monkeypatch):
     monkeypatch.setenv("LDM_ROI", "off")
     a, _ = run(make_video, tmp_path, [(100, 30, 150, 80, 0.9)])
-    assert [e["detectionStatus"] for e in a.entries] == ["litter_detected"] * 4
+    assert [e["detectionStatus"] for e in a.entries] == ["litter_detected"] * 8
     assert a.roi == {"enabled": False} and "roi" not in a.screenshots[0]
 
 
@@ -215,13 +215,13 @@ def test_service_stores_originals_and_roi_json(make_video, monkeypatch):
         folder = j["s3"]["folder"]
         roi = json.loads(s._s3.objs[folder + "roi.json"])
         assert roi["applied"] and roi["reliable"] and roi["polygons"]
-        assert all(f"{folder}original_0{n}.jpg" in s._s3.objs for n in range(1, 5))
+        assert all(f"{folder}original_0{n}.jpg" in s._s3.objs for n in range(1, 9))
         f0 = j["frames"][0]
         assert f0["roi"]["applied"] and f0["image_size"] == [640, 360]
         assert client.get(f0["original_url"]).content == s._s3.objs[folder + "original_01.jpg"]
         # confirmed litter only from the pavement; the shelf box is excluded everywhere
         assert all(f["outcome"] == "LITTER_DETECTED" and f["counts"]["confirmed"] == 1 for f in j["frames"])
-        csv = s._s3.objs[f"{folder}2026_11_19.csv"].decode()
-        assert csv.count("1 litter object") == 4 and "outside the monitored pavement" not in csv
+        csv = s._s3.objs[f"{j['s3']['csv_folder']}2026_11_19.csv"].decode()
+        assert csv.count("1 litter object") == 8 and "outside the monitored pavement" not in csv
         h = client.get("/api/v1/health").json()
         assert h["roi"]["enabled"] and h["roi"]["mode"] == "filter"

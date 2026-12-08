@@ -1,9 +1,7 @@
 import { Suspense } from 'react'
-import Feature from '@/frontend/features/ldm/DashboardPage'
+import Feature from '@/frontend/features/simple/AnalysisPage'
 
-export const metadata = { title: 'Dashboard' }
-
-// Start page: the dashboard of validated results (owner brief 2026-12-06).
+// Opening page: Analysis (owner brief 2026-12-08). The browser tab title is set once in app/layout.tsx.
 export default function Page() {
   return (
     <Suspense>

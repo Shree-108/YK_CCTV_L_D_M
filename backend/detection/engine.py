@@ -180,7 +180,8 @@ class YoloEngine:
         if not images:
             return []
         s = settings or self.settings
-        if len(images) == 1 or force_tiling or (force_tiling is None and any(self.should_tile(i.shape, s) for i in images)):
+        if (len(images) == 1 or force_tiling or s.inference.extra_image_sizes
+                or (force_tiling is None and any(self.should_tile(i.shape, s) for i in images))):
             return [self.detect(i, s, force_tiling) for i in images]
         with self._lock:
             t0 = time.perf_counter()
@@ -214,6 +215,12 @@ class YoloEngine:
             dets: list[Detection] = []
             if not tiled or s.tiling.include_full_frame:
                 dets += self._predict(image, s.inference.image_size, s, "full")
+            extra = [] if tiled else [z for z in s.inference.extra_image_sizes if z != s.inference.image_size]
+            for z in extra:                               # multi-scale: same frame, more pixels for small litter
+                dets += self._predict(image, -(-int(z) // 32) * 32, s, f"full@{z}")
+            if extra and not tiled:
+                info.raw_before_merge = len(dets)
+                dets = merge_detections(dets, s.tiling.merge_iou, s.tiling.cross_tile_ios, s.inference.agnostic_nms)
             if tiled:
                 h, w = image.shape[:2]
                 tiles = tile_grid(w, h, s.tiling.tile_size, s.tiling.overlap)
@@ -224,7 +231,7 @@ class YoloEngine:
                 info.tiles, info.tiled = len(tiles), True
                 info.raw_before_merge = len(dets)
                 dets = merge_detections(dets, s.tiling.merge_iou, s.tiling.cross_tile_ios, s.inference.agnostic_nms)
-            else:
+            elif not extra:
                 info.raw_before_merge = len(dets)
             dets = dets[: s.inference.max_detections]
             info.inference_ms = (time.perf_counter() - t0) * 1000
