@@ -8,8 +8,8 @@ plain API:
     POST /api/sampled/media             multipart video (+ recording_start, store_id, camera_id) -> four-screenshot job
     (UI uploads send only the file: store = config default_store, date = analysis date assigned at upload, IST)
     POST /api/v1/analyze                the endpoint for scheduled (cron) callers. Input: ``s3_uri`` of an image/video
-                                        already in S3 (JSON or form; cart + day taken from ``.../<cart>/MM-YYYY/
-                                        DD-MM-YYYY/<file>``) OR a multipart ``file`` (``video`` = earlier name);
+                                        already in S3 (JSON or form; cart + day taken from ``.../MM-YYYY/
+                                        DD-MM-YYYY/<cart>/<file>``) OR a multipart ``file`` (``video`` = earlier name);
                                         optional recording_date, store_id, camera_id. The extension picks the image or
                                         video analysis; waits; returns a success message + the S3 keys
     GET  /api/v1/health                 model + ROI + S3 target + default store (deployment check; not shown in the UI)
@@ -23,9 +23,10 @@ plain API:
 Screenshot outcomes: LITTER_DETECTED / NO_LITTER_DETECTED; a screenshot that cannot be analysed (corrupted frame, no
 monitored pavement determined) is an ERROR, reported separately and never as clean.
 
-Persistence (backend/service/documents.py), ``<base>`` = ``<prefix>{storeKey}/{MM-YYYY}/{DD-MM-YYYY}/litter-detection/``,
-flat: per analysis ``<base>{analysis_id}_screenshot_0N.jpg`` (annotated: pavement ROI + validated litter) and the single
-``<base>{analysis_id}.csv`` with every screenshot's result; the complete CSV is built on demand. A job is COMPLETED only
+Persistence (backend/service/documents.py), ``<base>`` = ``<prefix>{MM-YYYY}/{DD-MM-YYYY}/{storeKey}/litter-detection/``,
+flat: per analysis ``<base>{analysis_id}_screenshot_0N.jpg`` (annotated: pavement ROI + validated litter), merged into
+the folder's ONE ``<base>YYYY_MM_DD.csv`` (every processed file of that cart and day); the complete CSV is built on
+demand. Files with ``selfie`` in the name are never analysed (skipped by the scan and /api/v1/analyze, refused on upload). A job is COMPLETED only
 after all of them are in S3. Job ids: the job is created under its INPUT id (``<stem>_<sha12>``) and, once analysed, also answers to its
 ANALYSIS id (``<input id>_<fingerprint10>``, the S3 folder). Image URLs use the analysis id, so they stay valid after
 the temporary files are deleted and after a restart (the job is then rebuilt from its S3 folder).
@@ -116,9 +117,11 @@ class Service:
         self.target = Target.from_env()
         self._s3: Any = None
         self.jobs: dict[str, dict[str, Any]] = {}          # in-memory status of this process's jobs
+        self.scans: dict[str, dict[str, Any]] = {}         # folder scans (POST /api/v1/scan), newest last
         self.images: dict[tuple[str, int], bytes] = {}      # small cache of screenshots (also served from S3)
         self.events: list[dict[str, Any]] = []
         self.cache: dict[str, tuple[str, Any]] = {}         # S3 key -> (etag, parsed rows)
+        self.where: dict[str, tuple[str, Optional[str]]] = {}   # analysis id -> (picture prefix, earlier csv/ folder)
         self.lock = threading.Lock()
         self.q: "queue.Queue[str]" = queue.Queue()
         if self.roi_on:
@@ -149,7 +152,8 @@ class Service:
     # ---------------------------------------------------------------- analysis worker
     def submit(self, path: Path, tmp: Path, name: str, sha: str, recording: str, store_id: Optional[str],
                camera_id: Optional[str], kind: str = "video", day: Optional[dt.date] = None,
-               source: Optional[str] = None) -> dict[str, Any]:
+               source: Optional[str] = None, replace: bool = False) -> dict[str, Any]:
+        """``replace``: after storing, delete earlier analyses' outputs of the same file (S3 inputs only)."""
         from backend.service.documents import input_ref, today
         ref = input_ref(name, sha)
         # the analysis date (Asia/Kolkata) is assigned when the upload is received: it names the S3 day folder and the
@@ -164,7 +168,8 @@ class Service:
                    "created_at": _now(), "video_name": name, "store_id": store_id, "camera_id": camera_id,
                    "recording": recording, "analysis_date": analysis_date, "media": None, "error": None,
                    "frames": [], "entries": [], "s3": None,
-                   "analysis_id": None, "source": source, "_path": str(path), "_tmp": str(tmp), "_sha": sha}
+                   "analysis_id": None, "source": source, "_path": str(path), "_tmp": str(tmp), "_sha": sha,
+                   "_replace": replace}
             self.jobs[ref] = job
         self.q.put(ref)
         return {**job, "duplicate_of_active": False}
@@ -181,7 +186,8 @@ class Service:
         from backend.sampling import media as media_mod
         from backend.service.analysis import AnalysisError, analyse_image, analyse_video
         from backend.service import report as rp
-        from backend.service.documents import DocumentError, analysis_ref, fingerprint, persist_analysis
+        from backend.service.documents import (DocumentError, analysis_ref, fingerprint, persist_analysis,
+                                               remove_previous)
         job = self.jobs[ref]
         tmp = Path(job["_tmp"])
         t0 = time.perf_counter()
@@ -235,6 +241,14 @@ class Service:
                                    store_name=a.store_name, entries=a.entries, source=a.source,
                                    screenshots=a.images, analysed_at=a.analysed_at, originals=a.originals, roi=roi,
                                    day=day, report_csv=report_csv)
+            if job.get("_replace"):
+                # overwrite: the new result is stored and verified; now the earlier results of this file go
+                try:
+                    res["replaced"] = remove_previous(self.s3(), self.target, store_key=a.store_key, day=day,
+                                                      file_name=job["video_name"], keep=aid)
+                except Exception as exc:  # noqa: BLE001 - the new result stays valid; report what was not removed
+                    log.exception("removing earlier results of %s failed", job["video_name"])
+                    res["replaced"], res["replace_error"] = [], f"{type(exc).__name__}: check s3:DeleteObject"
             job.update(state="done", stage="completed", finished_at=_now(), s3=res,
                        duration_sec=round(time.perf_counter() - t0, 1))
             what = ("already stored (duplicate submission, nothing added) in" if res["individual_existed"]
@@ -272,22 +286,46 @@ class Service:
         return rows
 
     def individual(self) -> list[tuple[str, str, list[dict[str, Any]]]]:
-        """[(analysis_id, key, rows)] of every per-analysis CSV under the prefix (ETag-cached)."""
-        from backend.service.documents import parse_individual_key
-        out = []
+        """[(analysis_id, key, rows)] of every stored analysis (ETag-cached): each input file of a day folder's CSV
+        (its analysis id = its latest pictures in that folder), and the per-analysis CSVs of the earlier layouts.
+        Also refreshes ``self.where`` = {analysis_id: (picture prefix, earlier csv/ folder or None)}."""
+        from backend.service import documents as docs
+        objs: list[dict[str, Any]] = []
         token = None
         while True:
             kw: dict[str, Any] = {"Bucket": self.target.bucket, "Prefix": self.target.prefix}
             if token:
                 kw["ContinuationToken"] = token
             r = self.s3().list_objects_v2(**kw)
-            for o in r.get("Contents", []):
-                p = parse_individual_key(self.target, o["Key"])
-                if p:
-                    out.append((p["ref"], o["Key"], self.rows(o["Key"], o.get("ETag"))))
+            objs += r.get("Contents", [])
             if not r.get("IsTruncated"):
-                return out
+                break
             token = r.get("NextContinuationToken")
+        pictures: dict[str, dict[str, str]] = {}          # folder -> {analysis_id: last modified}
+        for o in objs:
+            base, _, name = o["Key"].rpartition("/")
+            m = docs.SHOT_NAME_RE.fullmatch(name)
+            if m:
+                seen = pictures.setdefault(base + "/", {})
+                seen[m.group(1)] = max(seen.get(m.group(1), ""), str(o.get("LastModified") or ""))
+        out, where = [], {}
+        for o in objs:
+            key = o["Key"]
+            p = docs.parse_individual_key(self.target, key)
+            if p:
+                out.append((p["ref"], key, self.rows(key, o.get("ETag"))))
+                where[p["ref"]] = (p["folder"], p["csv_folder"])
+                continue
+            d = docs.parse_day_key(self.target, key)
+            if not d:
+                continue
+            for src, sub in docs.split_by_source(self.rows(key, o.get("ETag"))).items():
+                ref = docs.ref_for_source(src, pictures.get(d["base"], {}),
+                                          next((x.get("etag", "") for r in sub for x in r["sourceFiles"]), ""))
+                out.append((ref, key, sub))
+                where[ref] = (f"{d['base']}{ref}_", None)
+        self.where = where
+        return out
 
     def records(self) -> list[dict[str, Any]]:
         """Screenshot records of every stored analysis (latest analysis per input): the single source of the
@@ -308,11 +346,8 @@ class Service:
         if not hits:
             return None
         _, key, aid, rows = max(hits, key=lambda h: (h[0], h[1]))
-        from backend.service.documents import parse_individual_key
         entries = [e for row in rows for e in row["entries"]]
-        loc = parse_individual_key(self.target, key) or {}
-        folder = loc["folder"]                       # key prefix of the pictures (flat) / img/ folder (earlier layout)
-        csv_folder = loc.get("csv_folder")
+        folder, csv_folder = self.where[aid]         # key prefix of the pictures (flat) / img/ folder (earlier layout)
         roi = self._roi_json(folder)
         image = bool(entries) and Path(entries[0]["sourceFile"]).suffix.lower() in IMAGE_EXT
         stored = self._folder_names(folder)
@@ -322,7 +357,7 @@ class Service:
             frames.append(_frame(aid, shot, f"screenshot_{shot['idx']:02d}.jpg" in stored if stored is not None
                                  else shot["outcome"] != "ERROR", f"original_{shot['idx']:02d}.jpg" in stored
                                  if stored is not None else True))
-        m = re.search(r"(\d{2})-(\d{2})-(\d{4})/litter-detection/", folder)     # the {DD-MM-YYYY} day folder
+        m = re.search(r"(\d{2})-(\d{2})-(\d{4})/(?:[^/]+/)?litter-detection/", folder)   # {DD-MM-YYYY}[/{cart}]
         analysis_date = f"{m.group(3)}-{m.group(2)}-{m.group(1)}" if m else None
         return {"id": ref, "analysis_id": aid, "mode": "auto", "kind": "image" if image else "video",
                 "analysis_date": analysis_date,
@@ -504,6 +539,7 @@ async def _save_upload(video: UploadFile, exts: list[str] = VIDEO_EXT, max_mb: i
     """(path, temp dir, file name, sha256) - streamed to an isolated temporary directory."""
     import hashlib
     name = Path(video.filename or f"{what}{exts[0]}").name
+    _no_selfie(name)                                     # UI uploads: a selfie is refused, nothing is kept
     if Path(name).suffix.lower() not in exts:
         raise HTTPException(422, f"Unsupported file type {Path(name).suffix!r}; send one of {exts}.")
     tmp = Path(tempfile.mkdtemp(prefix="ldm_job_"))
@@ -536,8 +572,12 @@ def _recording(recording: Optional[str], name: str) -> str:
     return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
 
 
-# ``.../<cart>/<MM-YYYY>/<DD-MM-YYYY>/<file>`` e.g. training_bot/54/12-2026/08-12-2026/counter_a0ff3a60fd5b02de.jpg
-SOURCE_KEY_RE = re.compile(r"^(?:.+/)?(\d{1,9})/(\d{2})-(\d{4})/(\d{2})-(\d{2})-(\d{4})/[^/]+$")
+# ``.../<MM-YYYY>/<DD-MM-YYYY>/<cart>/<file>`` e.g. training_bot/12-2026/08-12-2026/54/counter_a0ff3a60fd5b02de.jpg;
+# the earlier order ``.../<cart>/<MM-YYYY>/<DD-MM-YYYY>/<file>`` is still recognised, so such a file is never filed
+# under the default store. The two never match the same key.
+_SRC_MONTH, _SRC_DAY = r"(?P<mm>\d{2})-(?P<my>\d{4})", r"(?P<dd>\d{2})-(?P<dm>\d{2})-(?P<dy>\d{4})"
+SOURCE_KEY_RES = (re.compile(rf"^(?:.+/)?{_SRC_MONTH}/{_SRC_DAY}/(?P<cart>\d{{1,9}})/[^/]+$"),
+                  re.compile(rf"^(?:.+/)?(?P<cart>\d{{1,9}})/{_SRC_MONTH}/{_SRC_DAY}/[^/]+$"))
 
 
 def _source_buckets(s: Service) -> set[str]:
@@ -558,17 +598,18 @@ def _parse_source(s: Service, uri: str) -> tuple[str, str, Optional[str], Option
         raise HTTPException(403, f"Bucket {bucket!r} is not an allowed source (LDM_SOURCE_BUCKETS).")
     if s.target.prefix and key.startswith(s.target.prefix):
         raise HTTPException(422, "s3_uri points into the results folder; send the source image or video.")
-    m = SOURCE_KEY_RE.fullmatch(key)
+    m = next((m for p in SOURCE_KEY_RES if (m := p.fullmatch(key))), None)
     if not m:
         return bucket, key, None, None
-    if (m.group(2), m.group(3)) != (m.group(5), m.group(6)):
-        raise HTTPException(422, f"s3_uri {uri!r}: month folder {m.group(2)}-{m.group(3)} does not match day folder "
-                                 f"{m.group(4)}-{m.group(5)}-{m.group(6)}.")
+    g = m.groupdict()
+    if (g["mm"], g["my"]) != (g["dm"], g["dy"]):
+        raise HTTPException(422, f"s3_uri {uri!r}: month folder {g['mm']}-{g['my']} does not match day folder "
+                                 f"{g['dd']}-{g['dm']}-{g['dy']}.")
     try:
-        day = dt.date(int(m.group(6)), int(m.group(5)), int(m.group(4)))
+        day = dt.date(int(g["dy"]), int(g["dm"]), int(g["dd"]))
     except ValueError:
-        raise HTTPException(422, f"s3_uri {uri!r}: {m.group(4)}-{m.group(5)}-{m.group(6)} is not a date.") from None
-    return bucket, key, str(int(m.group(1))), day
+        raise HTTPException(422, f"s3_uri {uri!r}: {g['dd']}-{g['dm']}-{g['dy']} is not a date.") from None
+    return bucket, key, str(int(g["cart"])), day
 
 
 def _download_source(s: Service, bucket: str, key: str, max_mb: int, what: str) -> tuple[Path, Path, str, str]:
@@ -625,6 +666,19 @@ def _captured_day(value: Optional[str]) -> Optional[dt.date]:
     return d
 
 
+SELFIE_RE = re.compile(r"selfie", re.IGNORECASE)
+
+
+def is_selfie(name: str) -> bool:
+    """A selfie picture (``selfie`` in the file name, any case) is a different kind of photo: never analysed."""
+    return bool(SELFIE_RE.search(Path(name or "").name))
+
+
+def _no_selfie(name: str) -> None:
+    if is_selfie(name):
+        raise HTTPException(422, f"{Path(name).name} is a selfie image; selfie images are not analysed.")
+
+
 def _kind(name: str) -> tuple[str, list[str], int]:
     suffix = Path(name).suffix.lower()
     if suffix in IMAGE_EXT:
@@ -632,6 +686,144 @@ def _kind(name: str) -> tuple[str, list[str], int]:
     if suffix in VIDEO_EXT:
         return "video", VIDEO_EXT, MAX_UPLOAD_MB
     raise HTTPException(422, f"Unsupported file type {suffix!r}; send an image {IMAGE_EXT} or a video {VIDEO_EXT}.")
+
+
+# ============================================================================================ folder scan
+# POST /api/v1/scan: every image / video of one day under the source root ``<root><MM-YYYY>/<DD-MM-YYYY>/<cart>/<file>``
+# (all carts found, or the ones asked for) that has no results yet is analysed one after the other, exactly as
+# /api/v1/analyze does with its s3_uri. Root: the request's ``s3_prefix``, else LDM_SCAN_ROOT.
+DEFAULT_SCAN_ROOT = "s3://ai-training-bot/training_bot/"
+SCANS_KEPT = 20
+
+
+def _scan_root(s: Service, uri: str) -> tuple[str, str]:
+    """(bucket, key prefix ending in "/") of the source root; the bucket must be an allowed source."""
+    uri = (uri or os.getenv("LDM_SCAN_ROOT", DEFAULT_SCAN_ROOT)).strip()
+    if not uri.startswith("s3://"):
+        raise HTTPException(422, f"s3_prefix {uri!r} is not s3://<bucket>/<folder>/.")
+    bucket, _, root = uri[5:].partition("/")
+    root = root.strip("/")
+    if not bucket or ".." in root.split("/"):
+        raise HTTPException(422, f"s3_prefix {uri!r} is not s3://<bucket>/<folder>/.")
+    if bucket not in _source_buckets(s):
+        raise HTTPException(403, f"Bucket {bucket!r} is not an allowed source (LDM_SOURCE_BUCKETS).")
+    root = f"{root}/" if root else ""
+    if bucket == s.target.bucket and s.target.prefix and root.startswith(s.target.prefix):
+        raise HTTPException(422, "s3_prefix points into the results folder; give the source folder.")
+    return bucket, root
+
+
+def _sub_dirs(s3: Any, bucket: str, prefix: str) -> list[str]:
+    """Names of the folders directly under ``prefix``."""
+    names: list[str] = []
+    kw: dict[str, Any] = {"Bucket": bucket, "Prefix": prefix, "Delimiter": "/"}
+    while True:
+        r = s3.list_objects_v2(**kw)
+        names += [p["Prefix"][len(prefix):].rstrip("/") for p in r.get("CommonPrefixes", [])]
+        if not r.get("IsTruncated"):
+            return names
+        kw["ContinuationToken"] = r.get("NextContinuationToken")
+
+
+def _carts(value: Any) -> Optional[set[str]]:
+    """The ``cart`` field: none (= every cart folder), one number / ``cart_<N>``, or a list of them."""
+    if value in (None, "", []):
+        return None
+    items = value if isinstance(value, list) else str(value).split(",")
+    out = set()
+    for v in items:
+        m = re.fullmatch(r"(?:cart_)?(\d{1,9})", str(v).strip())
+        if not m:
+            raise HTTPException(422, f"cart {v!r} is not a cart number.")
+        out.add(str(int(m.group(1))))
+    return out
+
+
+def _already_analysed(s: Service, cart: str, day: dt.date, name: str) -> bool:
+    """A result ``<output dir>/<stem>_<sha12>_…`` of this file exists for this cart and day (no download needed)."""
+    from backend.core import s3 as s3core
+    from backend.service.documents import input_ref, output_dir
+    head = f"{output_dir(s.target, f'cart_{cart}', day)}{input_ref(name, '')}"
+    rest = re.compile(r"[0-9a-f]{12}_")
+    return any(rest.match(k[len(head):]) for k in s3core.list_keys(s.s3(), s.target.bucket, head))
+
+
+def plan_scan(s: Service, bucket: str, root: str, day: dt.date, carts: Optional[set[str]],
+              overwrite: bool) -> list[dict[str, Any]]:
+    """The files of ``day`` under ``root``: one entry per image / video. ``overwrite`` (default): every file is analysed
+    and its earlier results are replaced; else files that already have results are ``skipped``."""
+    from backend.core import s3 as s3core
+    day_root = f"{root}{day:%m-%Y}/{day:%d-%m-%Y}/"         # <root><MM-YYYY>/<DD-MM-YYYY>/<cart>/<file>
+    names = [c for c in _sub_dirs(s.s3(), bucket, day_root) if c.isdigit()]
+    found = sorted({str(int(c)) for c in names} & carts if carts else {str(int(c)) for c in names}, key=int)
+    files = []
+    for cart in found:
+        folder = next(c for c in names if str(int(c)) == cart)
+        prefix = f"{day_root}{folder}/"
+        for key in sorted(s3core.list_keys(s.s3(), bucket, prefix)):
+            name = key[len(prefix):]
+            if "/" in name or Path(name).suffix.lower() not in IMAGE_EXT + VIDEO_EXT:
+                continue                                  # sub-folders and other files are not inputs
+            selfie = is_selfie(name)                      # listed, never analysed
+            skip = selfie or not overwrite and _already_analysed(s, cart, day, name)
+            files.append({"cart": cart, "file": name, "s3_uri": f"s3://{bucket}/{key}",
+                          "kind": "image" if Path(name).suffix.lower() in IMAGE_EXT else "video",
+                          "state": "skipped" if skip else "pending",
+                          "reason": "selfie image (not analysed)" if selfie else
+                          "already analysed (results exist for this cart and day)" if skip else None})
+    return files
+
+
+def run_scan(s: Service, scan: dict[str, Any]) -> None:
+    """Analyse the pending files of a scan one after the other (one download on disk at a time)."""
+    day = dt.date.fromisoformat(scan["date"])
+    try:
+        for f in scan["files"]:
+            if f["state"] != "pending":
+                continue
+            f["state"] = "running"
+            bucket, _, key = f["s3_uri"][5:].partition("/")
+            try:
+                _, _, max_mb = _kind(key)
+                path, tmp, name, sha = _download_source(s, bucket, key, max_mb, f["kind"])
+                job = s.submit(path, tmp, name, sha, day.isoformat() if f["kind"] == "image" else "",
+                               f"cart_{f['cart']}", None, f["kind"], day, f["s3_uri"], scan["overwrite"])
+                while (j := s.jobs[job["id"]])["state"] in ("queued", "running"):
+                    time.sleep(0.5)
+            except HTTPException as exc:
+                f.update(state="failed", error=str(exc.detail))
+                continue
+            if j["state"] != "done":
+                f.update(state="failed", job_id=j["id"], error=j.get("error") or "analysis failed")
+                continue
+            frames = j.get("frames") or []
+            f.update(state="done", job_id=j["id"], screenshots=len(frames),
+                     litter_screenshots=sum(1 for x in frames if x.get("outcome") == LITTER),
+                     screenshot_keys=j["s3"]["screenshots"], csv=j["s3"]["individual_csv"],
+                     already_stored=j["s3"]["individual_existed"], replaced=j["s3"].get("replaced", []),
+                     **({"replace_error": j["s3"]["replace_error"]} if j["s3"].get("replace_error") else {}))
+    except Exception as exc:  # noqa: BLE001 - a scan never dies silently
+        log.exception("scan %s crashed", scan["id"])
+        scan["error"] = f"{type(exc).__name__}: {exc}"
+    finally:
+        for f in scan["files"]:
+            if f["state"] in ("pending", "running"):
+                f.update(state="failed", error=f["error"] if f.get("error") else "scan stopped")
+        scan.update(state="failed" if scan.get("error") else "done", finished_at=_now())
+        s.event("info" if scan["state"] == "done" else "error",
+                f"scan {scan['id']}: {_scan_counts(scan)}")
+
+
+def _scan_counts(scan: dict[str, Any]) -> dict[str, int]:
+    out = {k: 0 for k in ("total", "pending", "running", "done", "skipped", "failed")}
+    for f in scan["files"]:
+        out[f["state"]] += 1
+    out["total"] = len(scan["files"])
+    return out
+
+
+def public_scan(scan: dict[str, Any]) -> dict[str, Any]:
+    return {**{k: v for k, v in scan.items() if not k.startswith("_")}, "counts": _scan_counts(scan)}
 
 
 # ============================================================================================ /api/v1 (shared)
@@ -684,8 +876,9 @@ def v1_router(links: bool = True) -> APIRouter:
 
         Input, JSON or form fields:
         * ``s3_uri``: ``s3://<bucket>/<key>`` of a file already in S3 (bucket in LDM_SOURCE_BUCKETS). From a key
-          ``.../<cart>/<MM-YYYY>/<DD-MM-YYYY>/<file>`` the cart (-> store ``cart_<cart>``, results folder ``<cart>``)
-          and the day (-> capture date and results day folder) are taken; or
+          ``.../<MM-YYYY>/<DD-MM-YYYY>/<cart>/<file>`` (earlier order ``.../<cart>/<MM-YYYY>/<DD-MM-YYYY>/<file>``
+          still recognised) the cart (-> store ``cart_<cart>``, results folder ``<cart>``) and the day (-> capture
+          date and results day folder) are taken; or
         * ``file`` (multipart upload; ``video`` = earlier name).
         Optional: ``recording_date`` (YYYY-MM-DD or YYYY-MM-DDTHH:MM[:SS]; else the S3 day folder / the NVR file name /
         the analysis date, marked), ``store_id``, ``camera_id``."""
@@ -720,6 +913,11 @@ def v1_router(links: bool = True) -> APIRouter:
             store_id = f"cart_{int(store_id)}"           # a bare cart number
         s = service()
         day: Optional[dt.date] = None
+        name_in = s3_uri.rsplit("/", 1)[-1] if s3_uri else (upload.filename or "")
+        if is_selfie(name_in):
+            return {"status": "skipped", "file": Path(name_in).name, "source": s3_uri or None,
+                    "message": f"{Path(name_in).name} is a selfie image; selfie images are not analysed, nothing "
+                               "was stored."}
         if s3_uri:
             bucket, key, cart, day = _parse_source(s, s3_uri)
             kind, exts, max_mb = _kind(key)
@@ -741,7 +939,7 @@ def v1_router(links: bool = True) -> APIRouter:
             path, tmp, name, sha = await _save_upload(upload, exts, max_mb, kind)
         job = await asyncio.to_thread(s.submit, path, tmp, name, sha, recording, store_id or None,
                                       camera_id or None, kind, day,
-                                      f"s3://{bucket}/{key}" if s3_uri else None)
+                                      f"s3://{bucket}/{key}" if s3_uri else None, bool(s3_uri))
         while True:                                       # the plain API waits for the S3 result
             j = s.jobs[job["id"]]
             if j["state"] not in ("queued", "running"):
@@ -761,9 +959,91 @@ def v1_router(links: bool = True) -> APIRouter:
                            f"s3://{s.target.bucket}/{res['base']}",
                 "store": j["store"],
                 "s3": {"bucket": s.target.bucket, "folder": res["base"], "screenshots": res["screenshots"],
-                       "csv": res["individual_csv"], "already_stored": res["individual_existed"]},
+                       "csv": res["individual_csv"], "already_stored": res["individual_existed"],
+                       "replaced": res.get("replaced", []),
+                       **({"replace_error": res["replace_error"]} if res.get("replace_error") else {})},
                 "entries": j["entries"], "screenshots": shots,
                 "duration_sec": j.get("duration_sec")}
+
+    @router.post("/api/v1/scan", status_code=202)
+    async def scan(request: Request, response: Response) -> dict[str, Any]:
+        """Find and analyse every new image / video of one day under the source root (JSON body, every field
+        optional): ``s3_prefix`` (default LDM_SCAN_ROOT, else s3://ai-training-bot/training_bot/), ``date``
+        (YYYY-MM-DD, default today in India time), ``cart`` (a number, ``cart_<N>`` or a list; default every cart
+        folder), ``overwrite`` (default true: every file is analysed and its earlier results in the output folder are
+        replaced; false: files that already have results are skipped), ``wait`` (default true). Files under
+        ``<root><MM-YYYY>/<DD-MM-YYYY>/<cart>/`` are analysed one after the other. By default the call answers (200)
+        when all are done, with every file's result; ``wait: false`` answers at once (202) and the progress is at
+        GET /api/v1/scan/{scan_id}. One scan runs at a time (409 while one is running)."""
+        body: Any = {}
+        if (await request.body()).strip():
+            try:
+                body = await request.json()
+            except ValueError:
+                raise HTTPException(422, "The JSON body is malformed.") from None
+        if not isinstance(body, dict):
+            raise HTTPException(422, "The JSON body must be an object.")
+        from backend.service.documents import today
+        s = service()
+        bucket, root = _scan_root(s, str(body.get("s3_prefix") or ""))
+        try:
+            day = _captured_day(str(body.get("date") or "")) or today()
+        except HTTPException as exc:
+            raise HTTPException(422, str(exc.detail).replace("captured_date", "date")) from None
+        carts = _carts(body.get("cart"))
+        overwrite = body.get("overwrite", True) not in (False, "false", "0", 0)
+        with s.lock:
+            busy = next((x for x in s.scans.values() if x["state"] == "running"), None)
+        if busy:
+            raise HTTPException(409, f"Scan {busy['id']} is still running; follow it at /api/v1/scan/{busy['id']}.")
+        try:
+            files = await asyncio.to_thread(plan_scan, s, bucket, root, day, carts, overwrite)
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(503, f"Listing s3://{bucket}/{root} failed ({type(exc).__name__}): check the AWS "
+                                     "credentials and their list permission.") from None
+        sid = f"scan_{dt.datetime.now(IST):%Y%m%d_%H%M%S}_{os.urandom(3).hex()}"
+        job = {"id": sid, "state": "running", "created_at": _now(), "finished_at": None, "error": None,
+               "s3_prefix": f"s3://{bucket}/{root}", "date": day.isoformat(),
+               "carts": sorted({f["cart"] for f in files}, key=int), "overwrite": overwrite, "files": files}
+        with s.lock:
+            if any(x["state"] == "running" for x in s.scans.values()):
+                raise HTTPException(409, "Another scan has just started.")
+            s.scans[sid] = job
+            for old in [k for k, v in s.scans.items() if v["state"] != "running"][:-SCANS_KEPT]:
+                s.scans.pop(old)
+        threading.Thread(target=run_scan, args=(s, job), name=f"ldm-{sid}", daemon=True).start()
+        if body.get("wait", True) in (False, "false", "0", 0):
+            return {**public_scan(job), "status_url": f"/api/v1/scan/{sid}",
+                    "message": f"{_scan_counts(job)['pending']} file(s) of {day:%d-%m-%Y} to analyse "
+                               f"({_scan_counts(job)['skipped']} already analysed) in {len(job['carts'])} cart "
+                               "folder(s)."}
+        # default: answer when every file is analysed (a client that gives up does not stop the scan)
+        while job["state"] == "running":
+            await asyncio.sleep(1)
+        c = _scan_counts(job)
+        response.status_code = 200
+        return {"status": "success" if job["state"] == "done" and not c["failed"] else
+                          "partial" if job["state"] == "done" and c["done"] else "failed",
+                **public_scan(job),
+                "message": f"Scan of {day:%d-%m-%Y} finished in {len(job['carts'])} cart folder(s): {c['done']} "
+                           f"analysed, {c['skipped']} already analysed (skipped), {c['failed']} failed; "
+                           f"{sum(len(f.get('replaced') or []) for f in job['files'])} earlier output file(s) "
+                           "overwritten."
+                           + (f" Error: {job['error']}" if job.get("error") else "")}
+
+    @router.get("/api/v1/scan/{scan_id}")
+    def scan_status(scan_id: str) -> dict[str, Any]:
+        sc = service().scans.get(scan_id)
+        if sc is None:
+            raise HTTPException(404, "Scan not found (scans are kept in memory: a restart forgets them).")
+        return public_scan(sc)
+
+    @router.get("/api/v1/scans")
+    def scans() -> dict[str, Any]:
+        return {"scans": [{k: v for k, v in public_scan(x).items() if k != "files"}
+                          for x in reversed(list(service().scans.values()))]}
 
     return router
 

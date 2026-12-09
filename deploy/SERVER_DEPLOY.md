@@ -146,7 +146,7 @@ for videos. The first `/api/v1` call after a restart also loads the model.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8000/api/v1/analyze -H "Content-Type: application/json" \
-     -d '{"s3_uri": "s3://ai-training-bot/training_bot/54/12-2026/08-12-2026/counter_a0ff3a60fd5b02de.jpg"}'
+     -d '{"s3_uri": "s3://ai-training-bot/training_bot/12-2026/08-12-2026/54/counter_a0ff3a60fd5b02de.jpg"}'
 # through Nginx / the SSH tunnel: http://localhost:8080/ldm-api/api/v1/analyze
 ```
 
@@ -155,8 +155,20 @@ another bucket. The instance's IAM role, or the keys in `.env`, needs:
 - `s3:GetObject` on the input files
 - `s3:PutObject` on `<bucket>/<prefix>*`
 - `s3:ListBucket` on the results bucket
+- `s3:DeleteObject` on `<bucket>/<prefix>*`: a re-analysed S3 file overwrites its earlier result in the output folder
 
 There is no separate service to start.
+
+To process every new file of a day without listing them yourself, use `POST /api/v1/scan`. It walks
+`s3://ai-training-bot/training_bot/<MM-YYYY>/<DD-MM-YYYY>/<cart>/` for all carts and analyses every file. An existing
+result of the same file is overwritten. Send `"overwrite": false` to skip files that already have results:
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/api/v1/scan -H "Content-Type: application/json" -d '{}'    # today, all carts
+curl -s http://127.0.0.1:8000/api/v1/scan/<scan_id>                                             # progress
+```
+
+The role also needs `s3:ListBucket` on the source bucket. Details are in `docs/SERVICE.md` ("Folder scan").
 
 ## 6. Every release
 

@@ -25,7 +25,7 @@ SIX = "store_id,camera_id,timestamp,litter_class,confidence_score,detection_stat
 
 def out_dir() -> str:
     d = docs.today()
-    return f"{PFX}50/{d:%m-%Y}/{d:%d-%m-%Y}/litter-detection/"
+    return f"{PFX}{d:%m-%Y}/{d:%d-%m-%Y}/50/litter-detection/"
 
 
 @pytest.fixture
@@ -83,9 +83,18 @@ def _complete_total(fake) -> int:
 
 
 def _own(fake, j) -> list[str]:
-    """Every stored object of one analysis: ``<base>{analysis_id}_*`` + ``<base>{analysis_id}.csv``."""
-    stem = f"{out_dir()}{j['analysis_id']}"
-    return sorted(k for k in fake.objs if k.startswith(stem))
+    """The pictures of one analysis: ``<base>{analysis_id}_screenshot_0N.jpg``."""
+    return sorted(k for k in fake.objs if k.startswith(f"{out_dir()}{j['analysis_id']}_"))
+
+
+def day_csv() -> str:
+    """The one CSV of today's folder."""
+    return f"{out_dir()}{docs.today():%Y_%m_%d}.csv"
+
+
+def _day_entries(fake, key: str | None = None) -> list[dict]:
+    key = key or day_csv()
+    return [e for r in docs.parse(fake.objs[key].decode(), key) for e in r["entries"]]
 
 
 @needs_v3
@@ -102,13 +111,14 @@ def test_three_videos_each_folder_and_complete_accumulates(svc, make_video):
         assert len(j["frames"]) == 8 and all(f["annotated_url"] for f in j["frames"])   # 8 s -> 8 moments
         folder = j["s3"]["folder"]
         assert folder == f"{out_dir()}{j['analysis_id']}_"                       # flat: no sub-folders
-        assert _own(fake, j) == sorted([f"{folder}screenshot_0{n}.jpg" for n in range(1, 9)]
-                                       + [f"{out_dir()}{j['analysis_id']}.csv"])
-        assert j["s3"]["individual_csv"] == f"{out_dir()}{j['analysis_id']}.csv"
+        assert _own(fake, j) == sorted(f"{folder}screenshot_0{n}.jpg" for n in range(1, 9))
+        assert j["s3"]["individual_csv"] == day_csv()                           # the folder's one CSV
+        assert [k for k in fake.objs if k.endswith(".csv")] == [day_csv()]
         assert all("/" not in k[len(out_dir()):] for k in fake.objs)
-        snapshot = {k: fake.objs[k] for f in folders for k in fake.objs if k.startswith(f[:-1])}
+        snapshot = {k: fake.objs[k] for f in folders for k in fake.objs if k.startswith(f)}
         folders.append(folder)
-        assert len(fake.objs) == 9 * i and _complete_total(fake) == 8 * i       # 8, 16, 24
+        assert len(fake.objs) == 8 * i + 1 and len(_day_entries(fake)) == 8 * i
+        assert _complete_total(fake) == 8 * i                                    # 8, 16, 24
         assert {k: fake.objs[k] for k in snapshot} == snapshot                    # earlier analyses unchanged
         assert all(f["annotated_url"].startswith(f"/api/sampled/jobs/{j['analysis_id']}/") for f in j["frames"])
         img = client.get(j["frames"][0]["annotated_url"])
@@ -123,7 +133,7 @@ def test_three_videos_each_folder_and_complete_accumulates(svc, make_video):
     six = client.get(f"/api/detect/video/{j['id']}/report", params={"format": "csv"})
     assert six.text.splitlines()[0] == SIX
     doc = client.get(f"/api/detect/video/{j['id']}/report", params={"format": "document"})
-    assert doc.headers["content-disposition"] == f'attachment; filename="{j["analysis_id"]}.csv"'
+    assert doc.headers["content-disposition"] == f'attachment; filename="{docs.today():%Y_%m_%d}.csv"'
     assert '"cart_50",50,' in doc.text.replace("cart_50,50,", '"cart_50",50,')
     checks = client.get("/api/results/checks", params={"limit": 50}).json()
     assert checks["total"] == 24 and len(checks["rows"]) == 24 and checks["summary"]["total"] == 24
@@ -172,9 +182,7 @@ def test_image_video_image_accumulate_1_9_10(svc, make_video, tmp_path):
         j = _wait(client, r.json()["job_id"])
         assert j["state"] == "done", j.get("error")
         totals.append(_complete_total(fake))
-        ind = j["s3"]["individual_csv"]
-        assert ind.startswith(out_dir()) and len(docs.parse(fake.objs[ind].decode(), ind)[0]["entries"]) == \
-            (1 if kind == "image" else 8)
+        assert j["s3"]["individual_csv"] == day_csv() and len(_day_entries(fake)) == totals[-1]
     assert totals == [1, 9, 10]                                    # the 8 s video gives 8 moments
     checks = client.get("/api/results/checks", params={"limit": 50}).json()
     assert checks["total"] == 10
@@ -194,7 +202,7 @@ def test_image_analysis_outputs_roi_and_detections(svc):
     assert j["summary"]["screenshots_planned"] == 1 and len(j["frames"]) == 1
     f = j["frames"][0]
     folder, ind = j["s3"]["folder"], j["s3"]["individual_csv"]
-    assert _own(fake, j) == sorted([f"{folder}screenshot_01.jpg", ind]) and ind == f"{out_dir()}{j['analysis_id']}.csv"
+    assert _own(fake, j) == [f"{folder}screenshot_01.jpg"] and ind == day_csv()
     assert client.get(f["annotated_url"]).content == fake.objs[f"{folder}screenshot_01.jpg"]
     assert client.get(f["original_url"]).content == FIXTURE_IMAGE.read_bytes()     # the uploaded JPEG, unchanged
     (row,) = docs.parse(fake.objs[ind].decode(), "x")
@@ -343,7 +351,7 @@ def test_cron_analyze_picks_image_or_video_and_stores_img_and_csv(svc, make_vide
     b = r.json()
     assert b["status"] == "success" and b["kind"] == "image" and len(b["screenshots"]) == 1
     assert b["message"].startswith("Image ") and f"s3://{s.target.bucket}/{out_dir()}" in b["message"]
-    assert b["s3"]["folder"] == out_dir() and b["s3"]["csv"].startswith(out_dir()) and b["s3"]["csv"].endswith(".csv")
+    assert b["s3"]["folder"] == out_dir() and b["s3"]["csv"] == day_csv()
     assert all(k in fake.objs and "/" not in k[len(out_dir()):] for k in b["s3"]["screenshots"] + [b["s3"]["csv"]])
     assert not [k for k in fake.objs if k.endswith("_complete.csv")]
 
@@ -353,9 +361,9 @@ def test_cron_analyze_picks_image_or_video_and_stores_img_and_csv(svc, make_vide
     assert r.status_code == 200, r.text
     b = r.json()
     assert b["status"] == "success" and b["kind"] == "video" and len(b["screenshots"]) == 8
-    stem = b["s3"]["csv"][:-len(".csv")]
+    stem = b["s3"]["screenshots"][0].rsplit("_screenshot_", 1)[0]
     assert len(b["s3"]["screenshots"]) == 8 and all(k.startswith(stem + "_screenshot_") for k in b["s3"]["screenshots"])
-    assert _complete_total(fake) == 9
+    assert b["s3"]["csv"] == day_csv() and len(_day_entries(fake)) == 9 and _complete_total(fake) == 9
     # the job is readable again from S3 after a restart
     s.jobs.clear()
     s.images.clear()
@@ -373,28 +381,29 @@ def test_cron_analyze_picks_image_or_video_and_stores_img_and_csv(svc, make_vide
 
 @needs_v3
 def test_cron_analyze_from_s3_path_uses_its_cart_and_day(svc):
-    """The cron sends only the S3 path of a cart photo: training_bot/<cart>/<MM-YYYY>/<DD-MM-YYYY>/<file>. The cart
-    (also one not in store_config.json) and the day come from the path; results land in <cart>/<MM-YYYY>/<DD-MM-YYYY>/
+    """The cron sends only the S3 path of a cart photo: training_bot/<MM-YYYY>/<DD-MM-YYYY>/<cart>/<file>. The cart
+    (also one not in store_config.json) and the day come from the path; results land in <MM-YYYY>/<DD-MM-YYYY>/<cart>/
     litter-detection/ of the output prefix (pictures and CSV directly, no sub-folders)."""
     client, fake, s = svc
-    src = "training_bot/54/12-2026/08-12-2026/counter_a0ff3a60fd5b02de.jpg"
+    src = "training_bot/12-2026/08-12-2026/54/counter_a0ff3a60fd5b02de.jpg"
     fake.put_object(Bucket="x", Key=src, Body=FIXTURE_IMAGE.read_bytes(), ContentType="image/jpeg",
                     ChecksumSHA256=base64.b64encode(hashlib.sha256(FIXTURE_IMAGE.read_bytes()).digest()).decode())
     uri = f"s3://{s.target.bucket}/{src}"
     r = client.post("/api/v1/analyze", json={"s3_uri": uri})
     assert r.status_code == 200, r.text
     b = r.json()
-    base = f"{PFX}54/12-2026/08-12-2026/litter-detection/"
+    base = f"{PFX}12-2026/08-12-2026/54/litter-detection/"
     assert b["status"] == "success" and b["kind"] == "image" and b["source"] == uri
     assert b["analysis_date"] == "2026-12-08" and b["store"]["storeKey"] == "cart_54" and b["store"]["cartId"] == "54"
     assert b["store"]["storeName"] == ""                                      # never invented
-    assert b["s3"]["folder"] == base and b["s3"]["csv"].startswith(f"{base}counter_a0ff3a60fd5b02de_")
+    assert b["s3"]["folder"] == base and b["s3"]["csv"] == f"{base}2026_12_08.csv"
+    assert b["s3"]["screenshots"][0].startswith(f"{base}counter_a0ff3a60fd5b02de_")
     assert sorted(k for k in fake.objs if k.startswith(base)) == sorted(b["s3"]["screenshots"] + [b["s3"]["csv"]])
     assert b["entries"][0]["capturedAt"].startswith("2026-12-08T")           # the day of the source folder
     assert b["entries"][0]["sourceFile"] == "counter_a0ff3a60fd5b02de.jpg"
     assert fake.objs[b["s3"]["screenshots"][0]][:2] == b"\xff\xd8"
     assert fake.objs[src] == FIXTURE_IMAGE.read_bytes()                       # the source is never changed
-    assert not [k for k in fake.objs if k.startswith(f"{PFX}50/")]          # not filed under the default cart
+    assert not [k for k in fake.objs if "/50/litter-detection/" in k]       # not filed under the default cart
     # a repeated cron call is idempotent: same folder, nothing added
     r2 = client.post("/api/v1/analyze", data={"s3_uri": uri})               # form fields work as well as JSON
     assert r2.status_code == 200 and r2.json()["s3"]["csv"] == b["s3"]["csv"] and r2.json()["s3"]["already_stored"]
@@ -412,6 +421,142 @@ def test_cron_analyze_from_s3_path_uses_its_cart_and_day(svc):
     assert len(fake.objs) == n                                               # refused requests store nothing
 
 
+def test_scan_finds_every_cart_of_a_day_and_overwrites_earlier_results(svc):
+    """POST /api/v1/scan with only the root and a day: every cart folder under it is listed, each image is analysed into
+    its own cart / day results folder, files of other days and non-media files are ignored. By default an existing
+    result of the same file is overwritten (the earlier outputs are deleted once the new ones are stored);
+    ``overwrite: false`` skips files that already have results."""
+    client, fake, s = svc
+    img = FIXTURE_IMAGE.read_bytes()
+
+    def put(key: str, data: bytes = img) -> None:
+        fake.put_object(Bucket="x", Key=key, Body=data, ContentType="image/jpeg",
+                        ChecksumSHA256=base64.b64encode(hashlib.sha256(data).digest()).decode())
+    src_a = "training_bot/12-2026/08-12-2026/54/counter_aaa.jpg"
+    put(src_a)
+    put("training_bot/12-2026/08-12-2026/54/counter_bbb.jpg", img + b"\0")        # another file (other sha)
+    put("training_bot/12-2026/08-12-2026/55/counter_ccc.jpg")
+    put("training_bot/12-2026/08-12-2026/55/notes.txt", b"not an input")
+    put("training_bot/12-2026/07-12-2026/55/counter_old.jpg")                    # another day
+    root = f"s3://{s.target.bucket}/training_bot/"
+    out54 = f"{PFX}12-2026/08-12-2026/54/litter-detection/"
+
+    def run(body: dict) -> dict:
+        r = client.post("/api/v1/scan", json=body)
+        if body.get("wait", True):                  # default: one call, answered when every file is done
+            assert r.status_code == 200 and r.json()["state"] != "running", r.text
+            return r.json()
+        assert r.status_code == 202, r.text
+        sid = r.json()["id"]
+        for _ in range(600):
+            st = client.get(f"/api/v1/scan/{sid}").json()
+            if st["state"] != "running":
+                return st
+            time.sleep(0.5)
+        raise AssertionError("scan did not finish")
+
+    def outputs(stem: str) -> list[str]:
+        return sorted(k for k in fake.objs if k.startswith(out54 + stem + "_"))
+
+    def sources(key: str) -> list[str]:
+        return sorted(e["sourceFile"] for e in _day_entries(fake, key))
+
+    # counter_aaa already has a result (single-file call); then the source file is replaced in S3 (other content)
+    first = client.post("/api/v1/analyze", json={"s3_uri": f"s3://{s.target.bucket}/{src_a}"})
+    assert first.status_code == 200 and first.json()["s3"]["replaced"] == []
+    old = outputs("counter_aaa")
+    assert len(old) == 1                                                     # its screenshot (+ the day CSV)
+    put(src_a, img + b"\0\0")
+
+    st = run({"s3_prefix": root, "date": "2026-12-08"})
+    assert st["state"] == "done" and st["status"] == "success" and st["carts"] == ["54", "55"], st
+    assert st["overwrite"] is True and "3 analysed, 0 already analysed (skipped), 0 failed" in st["message"]
+    assert "1 earlier output file(s) overwritten" in st["message"]
+    by = {f["file"]: f for f in st["files"]}
+    assert set(by) == {"counter_aaa.jpg", "counter_bbb.jpg", "counter_ccc.jpg"}
+    assert all(f["state"] == "done" for f in by.values()), st
+    assert sorted(by["counter_aaa.jpg"]["replaced"]) == old                  # the earlier result was overwritten
+    new = outputs("counter_aaa")
+    assert len(new) == 1 and not set(new) & set(old)                         # only the new result is left
+    assert by["counter_bbb.jpg"]["csv"] == out54 + "2026_12_08.csv" and by["counter_bbb.jpg"]["replaced"] == []
+    out55 = f"{PFX}12-2026/08-12-2026/55/litter-detection/"
+    assert by["counter_ccc.jpg"]["csv"] == out55 + "2026_12_08.csv"
+    assert sources(out54 + "2026_12_08.csv") == ["counter_aaa.jpg", "counter_bbb.jpg"]   # one CSV per folder, each
+    assert sources(out55 + "2026_12_08.csv") == ["counter_ccc.jpg"]                      # file once
+    assert [k for k in fake.objs if k.startswith(out54) and k.endswith(".csv")] == [out54 + "2026_12_08.csv"]
+    assert fake.objs[by["counter_ccc.jpg"]["screenshot_keys"][0]][:2] == b"\xff\xd8"
+    assert fake.objs[src_a] == img + b"\0\0"                                 # sources are never changed
+    assert "training_bot/12-2026/07-12-2026/55/counter_old.jpg" in fake.objs
+
+    # the same results again: analysed, nothing replaced or added; overwrite false: everything skipped
+    n = len(fake.objs)
+    again = run({"s3_prefix": root, "date": "2026-12-08", "wait": False})      # background mode + polling
+    assert again["counts"]["done"] == 3 and len(fake.objs) == n
+    assert all(f["replaced"] == [] and f["already_stored"] for f in again["files"])
+    skip = run({"s3_prefix": root, "date": "2026-12-08", "cart": "cart_55", "overwrite": False})
+    assert [f["file"] for f in skip["files"]] == ["counter_ccc.jpg"] and skip["counts"]["skipped"] == 1
+    assert len(fake.objs) == n
+    assert client.get("/api/v1/scans").json()["scans"][0]["id"] == skip["id"]
+
+    assert client.post("/api/v1/scan", json={"s3_prefix": "s3://someone-elses-bucket/x/"}).status_code == 403
+    assert client.post("/api/v1/scan", json={"s3_prefix": root, "date": "08-12-2026"}).status_code == 422
+    assert client.post("/api/v1/scan", json={"s3_prefix": root, "cart": "abc"}).status_code == 422
+    assert client.get("/api/v1/scan/nope").status_code == 404
+
+
+def test_uploads_never_delete_earlier_results(svc):
+    """Deleting is for S3 inputs only: two different uploads with the same file name both keep their pictures; the
+    folder's CSV holds the file once, with its latest result."""
+    client, fake, s = svc
+    img = FIXTURE_IMAGE.read_bytes()
+    for data in (img, img + b"\0"):
+        r = client.post("/api/v1/analyze", files={"file": ("same_name.jpg", data, "image/jpeg")},
+                        data={"recording_date": "2026-12-08"})
+        assert r.status_code == 200 and r.json()["s3"]["replaced"] == [], r.text
+    assert len([k for k in fake.objs if "/same_name_" in k and k.endswith(".jpg")]) == 2
+    assert [e["sourceFile"] for e in _day_entries(fake)] == ["same_name.jpg"]     # upload: today's folder
+
+
+def test_selfie_images_are_never_analysed(svc):
+    """A picture with ``selfie`` in its name is a different kind of photo: the scan lists it as skipped, the single-file
+    API answers ``skipped``, an upload is refused - nothing is downloaded, analysed or stored."""
+    client, fake, s = svc
+    img = FIXTURE_IMAGE.read_bytes()
+    for key in ("training_bot/12-2026/08-12-2026/54/selfie_0001.jpg",
+                "training_bot/12-2026/08-12-2026/54/cart54_SELFIE.png"):
+        fake.put_object(Bucket="x", Key=key, Body=img, ContentType="image/jpeg",
+                        ChecksumSHA256=base64.b64encode(hashlib.sha256(img).digest()).decode())
+    n = len(fake.objs)
+    st = client.post("/api/v1/scan", json={"s3_prefix": f"s3://{s.target.bucket}/training_bot/",
+                                           "date": "2026-12-08"}).json()
+    assert st["counts"]["skipped"] == 2 and st["counts"]["done"] == 0, st
+    assert all(f["state"] == "skipped" and "selfie" in f["reason"] for f in st["files"])
+    r = client.post("/api/v1/analyze",
+                    json={"s3_uri": f"s3://{s.target.bucket}/training_bot/12-2026/08-12-2026/54/selfie_0001.jpg"})
+    assert r.status_code == 200 and r.json()["status"] == "skipped"
+    r = client.post("/api/v1/analyze", files={"file": ("my_selfie.jpg", img, "image/jpeg")})
+    assert r.status_code == 200 and r.json()["status"] == "skipped"
+    assert client.post("/api/images", files={"file": ("Selfie.jpg", img, "image/jpeg")}).status_code == 422
+    assert len(fake.objs) == n                                               # nothing stored
+
+
+def test_s3_source_path_month_day_cart_and_earlier_order(svc):
+    """training_bot/<MM-YYYY>/<DD-MM-YYYY>/<cart>/<file> gives the cart and the day; the earlier order
+    <cart>/<MM-YYYY>/<DD-MM-YYYY>/<file> still does (never the default store); a month that is not the day's -> 422."""
+    from fastapi import HTTPException
+    from backend.service.app import _parse_source
+    _, _, s = svc
+    b = s.target.bucket
+    day = dt.date(2026, 12, 9)
+    assert _parse_source(s, f"s3://{b}/training_bot/12-2026/09-12-2026/50/x.mp4") == \
+        (b, "training_bot/12-2026/09-12-2026/50/x.mp4", "50", day)
+    assert _parse_source(s, f"s3://{b}/training_bot/50/12-2026/09-12-2026/x.mp4")[2:] == ("50", day)
+    assert _parse_source(s, f"s3://{b}/somewhere/x.mp4")[2:] == (None, None)           # no layout: no cart, no day
+    with pytest.raises(HTTPException) as e:
+        _parse_source(s, f"s3://{b}/training_bot/11-2026/09-12-2026/50/x.mp4")
+    assert e.value.status_code == 422
+
+
 def test_main_backend_serves_the_s3_api(svc, cfg, monkeypatch):
     """backend/main.py mounts /api/v1 of the S3 service (one backend, one port): an s3_uri is analysed into S3 exactly
     as by the service, without links to the service's own screenshot routes (the main app has none for them)."""
@@ -420,7 +565,7 @@ def test_main_backend_serves_the_s3_api(svc, cfg, monkeypatch):
     from backend.main import create_app
     _, fake, s = svc
     monkeypatch.setattr(sqlite3, "connect", _sqlite3.connect)      # the main app keeps its own database
-    src = "training_bot/54/12-2026/08-12-2026/counter_main_app.jpg"
+    src = "training_bot/12-2026/08-12-2026/54/counter_main_app.jpg"
     body = FIXTURE_IMAGE.read_bytes()
     fake.put_object(Bucket="x", Key=src, Body=body, ContentType="image/jpeg",
                     ChecksumSHA256=base64.b64encode(hashlib.sha256(body).digest()).decode())

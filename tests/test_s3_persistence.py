@@ -1,8 +1,8 @@
 """S3 persistence of analysis outputs (backend/service/documents.py) against an in-memory fake S3.
 
-Layout (flat): {storeKey}/{MM-YYYY}/{DD-MM-YYYY}/litter-detection/{analysis_id}_screenshot_0N.jpg +
-.../litter-detection/{analysis_id}.csv; the complete CSV is built on demand (not stored). The earlier
-img/{analysis_id}/ + csv/{analysis_id}/ layout is still read."""
+Layout (flat): {MM-YYYY}/{DD-MM-YYYY}/{storeKey}/litter-detection/{analysis_id}_screenshot_0N.jpg + ONE
+.../litter-detection/YYYY_MM_DD.csv per folder with every processed file of the day; the complete CSV is built on
+demand (not stored). The earlier layouts (img/ + csv/ folders, one CSV per analysis) are still read."""
 from __future__ import annotations
 
 import base64
@@ -45,7 +45,8 @@ def persist(s3, video: str, day: str = "2026-11-19", store: str = STORE, seed: s
                                  screenshots=pics, analysed_at=analysed_at, day=processing)
 
 
-BASE = "svc_test/50/12-2026/01-12-2026/litter-detection/"
+BASE = "svc_test/12-2026/01-12-2026/50/litter-detection/"
+DAY_CSV = BASE + "2026_12_01.csv"
 
 
 def complete(s3, monkeypatch, day: dt.date = DAY1):
@@ -54,76 +55,92 @@ def complete(s3, monkeypatch, day: dt.date = DAY1):
     return name, list(csv.DictReader(io.StringIO(text, newline=""))), n
 
 
+def day_rows(s3, key: str = DAY_CSV):
+    return docs.parse(s3.objs[key].decode(), key)
+
+
+def day_entries(s3, key: str = DAY_CSV):
+    return [e for r in day_rows(s3, key) for e in r["entries"]]
+
+
 def test_layout():
     ref = docs.input_ref("NVR 1/20261119_x (2).mp4", "ab" * 32)
     assert ref == "20261119_x__2_abababababab"
     aid = docs.analysis_ref(ref, "cd" * 32)
     assert aid == ref + "_cdcdcdcdcd"
-    f = docs.folder(T, STORE, aid, DAY1)
-    assert f == f"{BASE}{aid}_"
-    assert docs.analysis_csv_key(f) == f"{BASE}{aid}.csv"
-    for unresolved in ("", "cart_unassigned", "UNASSIGNED"):          # never filed under cart_unassigned
+    assert docs.folder(T, STORE, aid, DAY1) == f"{BASE}{aid}_"
+    assert docs.day_csv_key(T, STORE, DAY1) == DAY_CSV
+    assert docs.parse_day_key(T, DAY_CSV) == {"store": "50", "base": BASE, "day": DAY1}
+    assert docs.parse_day_key(T, BASE + "2026_12_02.csv") is None          # the file's date must be its folder's
+    assert docs.parse_individual_key(T, DAY_CSV) is None                    # the day CSV is not one analysis
+    for unresolved in ("", "cart_unassigned", "UNASSIGNED"):
         with pytest.raises(docs.DocumentError, match="no store resolved"):
             docs.folder(T, unresolved, aid, DAY1)
-    assert docs.parse_individual_key(T, f"{BASE}{aid}.csv") == {"store": "50", "ref": aid, "folder": f,
-                                                                 "csv_folder": None}
-    # the earlier img/ + csv/ layout is still read
+    # earlier layouts are still read
+    assert docs.parse_individual_key(T, f"{BASE}{aid}.csv")["folder"] == f"{BASE}{aid}_"
     old_c = f"{BASE}csv/{aid}/"
-    assert docs.parse_individual_key(T, old_c + "2026_11_19.csv") == {"store": "50", "ref": aid,
-                                                                      "folder": f"{BASE}img/{aid}/",
-                                                                      "csv_folder": old_c}
+    assert docs.parse_individual_key(T, old_c + "2026_11_19.csv")["folder"] == f"{BASE}img/{aid}/"
     assert docs.parse_individual_key(T, f"{BASE}csv/2026_12_01_complete.csv") is None
-    assert docs.parse_individual_key(T, f"{BASE}2026_12_01_complete.csv") is None
-    assert docs.parse_individual_key(T, f"{BASE}img/{aid}/2026_11_19.csv") is None
-    assert docs.parse_individual_key(T, "svc_test/12-2026/01-12-2026/cart_unassigned/output_data/"
-                                        "cart_unassigned_2026_12_01.csv") is None
     for bad in ("../x", "a/b", "litter-detection", "img", "csv"):
         with pytest.raises(docs.DocumentError):
             docs.folder(T, bad, aid, DAY1)
 
 
-def test_pictures_and_one_csv_directly_in_the_folder(monkeypatch):
+def test_one_csv_for_every_processed_file_of_the_folder(monkeypatch):
     s3 = FakeS3()
-    for i, v in enumerate(("a.mp4", "b.mp4", "c.mp4", "d.mp4"), start=1):
+    for i, v in enumerate(("a.mp4", "b.mp4", "c.jpg", "d.mp4"), start=1):
         r = persist(s3, v)
-        assert r["base"] == BASE
-        mine = sorted(k for k in s3.objs if k.startswith(r["folder"][:-1]))
-        assert mine == sorted([r["folder"] + f"screenshot_0{j}.jpg" for j in range(1, 5)] + [r["individual_csv"]])
-        assert all("/" not in k[len(BASE):] for k in s3.objs)          # flat: no sub-folders at all
-        assert r["individual_csv"] == r["folder"][:-1] + ".csv"
-        ind = docs.parse(s3.objs[r["individual_csv"]].decode(), r["individual_csv"])
-        assert len(ind) == 1 and len(ind[0]["entries"]) == 4 and ind[0]["sourceFiles"][0]["key"] == v
-        assert ind[0]["storeKey"] == STORE and ind[0]["cartId"] == 50
-        assert s3.objs[r["individual_csv"]].decode().startswith(HEADER + "\r\n")
-        assert len(s3.objs) == 5 * i                                   # 4 pictures + 1 CSV per analysis
-    assert not [k for k in s3.objs if "cart_unassigned" in k or k.endswith("_complete.csv")]
-    name, rows, n = complete(s3, monkeypatch)
-    assert name == "2026_12_01_complete.csv" and n == 16
-    (row,) = rows                                                      # one store/day row, entries merged into it
-    assert row["totalEntries"] == "16" and len(json.loads(row["sourceFiles"])) == 4
-    assert len(s3.objs) == 20                                          # building the complete CSV writes nothing
+        assert r["base"] == BASE and r["individual_csv"] == DAY_CSV and not r["individual_existed"]
+        assert sorted(k for k in s3.objs if k.startswith(r["folder"])) == \
+            [r["folder"] + f"screenshot_0{j}.jpg" for j in range(1, 5)]
+        assert [k for k in s3.objs if k.endswith(".csv")] == [DAY_CSV]   # one CSV, no per-image CSV
+        assert all("/" not in k[len(BASE):] for k in s3.objs)            # flat: no sub-folders
+        assert len(day_entries(s3)) == 4 * i                             # 4, 8, 12, 16
+    (row,) = day_rows(s3)                                                # one store/day row, entries merged into it
+    assert row["storeKey"] == STORE and row["cartId"] == 50 and len(row["sourceFiles"]) == 4
+    assert s3.objs[DAY_CSV].decode().startswith(HEADER + "\r\n")
+    assert {e["sourceFile"] for e in row["entries"]} == {"a.mp4", "b.mp4", "c.jpg", "d.mp4"}
+    _, rows, n = complete(s3, monkeypatch)
+    assert n == 16 and len(s3.objs) == 17                               # the complete CSV is not stored
 
 
-def test_retry_is_idempotent_and_never_overwrites():
+def test_retry_is_idempotent_and_never_rewrites():
     s3 = FakeS3()
     first = persist(s3, "a.mp4")
     snapshot = dict(s3.objs)
     again = persist(s3, "a.mp4")                                    # retry / repeated submission, same results
     assert again["folder"] == first["folder"] and again["individual_existed"]
-    assert s3.objs == snapshot                                      # nothing added, nothing rewritten
+    assert s3.objs == snapshot
 
 
-def test_reanalysis_with_changed_results_never_collides_or_overwrites(monkeypatch):
+def test_reanalysis_replaces_that_files_entries_only():
     s3 = FakeS3()
-    first = persist(s3, "a.mp4", analysed_at="2026-12-01T10:00:00+05:30")
-    snapshot = dict(s3.objs)
-    second = persist(s3, "a.mp4", seed="with-roi", status="litter_detected", analysed_at="2026-12-01T11:00:00+05:30")
-    assert second["folder"] != first["folder"]
-    assert {k: s3.objs[k] for k in snapshot} == snapshot              # earlier outputs untouched
-    _, rows, n = complete(s3, monkeypatch)
-    assert n == 4 and {e["detectionStatus"] for e in json.loads(rows[0]["entries"])} == {"litter_detected"}
-    with pytest.raises(docs.DocumentError, match="different content"):   # overwrite protection itself is kept
-        docs.put_once(s3, T, first["folder"] + "screenshot_01.jpg", b"tampered", "image/jpeg")
+    persist(s3, "a.mp4", analysed_at="2026-12-01T10:00:00+05:30")
+    persist(s3, "b.mp4")
+    second = persist(s3, "a.mp4", seed="v2", status="litter_detected", n=2,
+                     analysed_at="2026-12-01T11:00:00+05:30")       # fewer screenshots this time
+    assert second["day_csv"]["removed"] == 2 and not second["individual_existed"]
+    es = day_entries(s3)
+    assert len(es) == 6                                            # a: its 2 latest entries, b: 4 - never twice
+    assert {e["detectionStatus"] for e in es if e["sourceFile"] == "a.mp4"} == {"litter_detected"}
+    assert {e["detectionStatus"] for e in es if e["sourceFile"] == "b.mp4"} == {"clean"}
+    with pytest.raises(docs.DocumentError, match="different content"):   # picture overwrite protection is kept
+        docs.put_once(s3, T, second["folder"] + "screenshot_01.jpg", b"tampered", "image/jpeg")
+
+
+def test_remove_previous_deletes_earlier_pictures_never_the_day_csv():
+    s3 = FakeS3()
+    first = persist(s3, "a.mp4")
+    persist(s3, "b.mp4")
+    second = persist(s3, "a.mp4", seed="v2")
+    ref = second["folder"][len(BASE):-1]
+    gone = docs.remove_previous(s3, T, store_key=STORE, day=DAY1, file_name="a.mp4", keep=ref)
+    assert sorted(gone) == [first["folder"] + f"screenshot_0{j}.jpg" for j in range(1, 5)]
+    assert DAY_CSV in s3.objs and len(day_entries(s3)) == 8
+    # a per-analysis CSV of the earlier layout is removed even for the analysis kept (the day CSV replaces it)
+    s3.objs[second["folder"][:-1] + ".csv"] = b"old"
+    assert docs.remove_previous(s3, T, store_key=STORE, day=DAY1, file_name="a.mp4", keep=ref) ==         [second["folder"][:-1] + ".csv"]
+    assert DAY_CSV in s3.objs
 
 
 def test_partial_upload_is_recovered_on_retry():
@@ -135,66 +152,70 @@ def test_partial_upload_is_recovered_on_retry():
     docs.put_once(s3, T, f + "screenshot_01.jpg", pics[1], "image/jpeg")    # crashed after one image
     r = persist(s3, "a.mp4")
     assert r["folder"] == f and not r["individual_existed"]
-    assert len([k for k in s3.objs if k.startswith(f)]) == 4 and r["individual_csv"] in s3.objs
+    assert len([k for k in s3.objs if k.startswith(f)]) == 4 and len(day_entries(s3)) == 4
 
 
-def test_images_and_videos_accumulate_in_one_complete_csv(monkeypatch):
-    """1 image, 1 video, 1 image on an empty baseline -> the complete CSV holds 1, 5, 6 entries."""
-    s3 = FakeS3()
-    counts = []
-    for name, n in (("first.jpg", 1), ("clip.mp4", 4), ("second.png", 1)):
-        es = [{"capturedAt": "2026-12-01T09:00:00+05:30", "cameraId": "", "imageName": f"{name[:-4]}_{i}.jpg",
-               "litterClass": "", "confidenceScore": "", "detectionStatus": "clean", "remark": "",
-               "storeName": "", "sourceFile": name} for i in range(1, n + 1)]
-        ref = docs.analysis_ref(docs.input_ref(name, "e" * 64), "f" * 64)
-        r = docs.persist_analysis(s3, T, ref=ref, store_key=STORE, cart_id=50, store_name="", entries=es,
-                                  source={"key": name, "etag": name, "lastModified": ""},
-                                  screenshots=shots(name, n), analysed_at="2026-12-01T10:00:00+05:30", day=DAY1)
-        counts.append(complete(s3, monkeypatch)[2])
-        assert len(docs.parse(s3.objs[r["individual_csv"]].decode(), "x")[0]["entries"]) == n
-    assert counts == [1, 5, 6]
-
-
-def test_complete_spans_processing_days(monkeypatch):
+def test_each_day_folder_has_its_own_csv_and_complete_spans_them(monkeypatch):
     s3 = FakeS3()
     persist(s3, "a.mp4")
     persist(s3, "b.mp4", day="2026-11-20")
     day2 = DAY1 + dt.timedelta(days=1)
     r = persist(s3, "c.mp4", processing=day2)
-    assert r["base"] == "svc_test/50/12-2026/02-12-2026/litter-detection/"
+    assert r["individual_csv"] == "svc_test/12-2026/02-12-2026/50/litter-detection/2026_12_02.csv"
+    assert len(day_entries(s3)) == 8 and len(day_entries(s3, r["individual_csv"])) == 4
     name, got, n = complete(s3, monkeypatch, day2)
     assert name == "2026_12_02_complete.csv" and n == 12
     assert [(r["date"][:10], r["totalEntries"]) for r in got] == [("2026-11-19", "8"), ("2026-11-20", "4")]
 
 
-def test_complete_keeps_records_of_an_earlier_stored_complete_csv(monkeypatch):
-    """Consolidated legacy records live only in a complete CSV stored by the earlier layout: they are kept."""
+def test_complete_keeps_records_of_the_earlier_layouts(monkeypatch):
     s3 = FakeS3()
     persist(s3, "a.mp4")
-    key = docs.complete_key(T, STORE, DAY1)
-    rows: list = []
+    rows: list = []                                                 # a stored complete CSV of the earlier layout
     docs.merge_analysis(rows, store_key=STORE, cart_id=50, store_name="", entries=entries("legacy.mp4", "2026-10-29"),
                         source={"key": "legacy.mp4", "etag": "", "lastModified": ""}, now="2026-12-01T12:00:00+05:30")
     body = dc.to_csv(rows).encode()
-    s3.put_object(Bucket="bucket", Key=key, Body=body, ContentType="text/csv",
+    s3.put_object(Bucket="bucket", Key=docs.complete_key(T, STORE, DAY1), Body=body, ContentType="text/csv",
                   ChecksumSHA256=base64.b64encode(hashlib.sha256(body).digest()).decode())
-    persist(s3, "b.mp4", processing=DAY1 + dt.timedelta(days=1))
+    es = entries("old.mp4", "2026-11-18")                           # one CSV per analysis (earlier layout)
+    old = docs.individual_csv(store_key=STORE, cart_id=50, store_name="", entries=es,
+                              source={"key": "old.mp4", "etag": "", "lastModified": ""},
+                              analysed_at="2026-11-30T10:00:00+05:30", synced_at="2026-11-30T10:00:00+05:30").encode()
+    docs.put_once(s3, T, "svc_test/50/11-2026/30-11-2026/litter-detection/csv/old_x/2026_11_18.csv", old, "text/csv")
     for day in (DAY1, DAY1 + dt.timedelta(days=3)):
         _, got, n = complete(s3, monkeypatch, day)
         assert n == 12 and {s["key"] for r in got for s in json.loads(r["sourceFiles"])} == \
-            {"a.mp4", "legacy.mp4", "b.mp4"}
+            {"a.mp4", "legacy.mp4", "old.mp4"}
 
 
-def test_earlier_layout_analyses_are_still_counted(monkeypatch):
+def test_results_are_month_day_cart_and_the_earlier_cart_first_order_is_still_read(monkeypatch):
+    """Written: {MM-YYYY}/{DD-MM-YYYY}/{cart}/litter-detection/. A day CSV stored earlier under
+    {cart}/{MM-YYYY}/{DD-MM-YYYY}/litter-detection/ is still found (same store) and counted in the complete CSV."""
     s3 = FakeS3()
-    persist(s3, "a.mp4")
-    es = entries("old.mp4", "2026-11-18")
-    body = docs.individual_csv(store_key=STORE, cart_id=50, store_name="", entries=es,
-                               source={"key": "old.mp4", "etag": "", "lastModified": ""},
-                               analysed_at="2026-11-30T10:00:00+05:30", synced_at="2026-11-30T10:00:00+05:30").encode()
-    docs.put_once(s3, T, "svc_test/50/11-2026/30-11-2026/litter-detection/csv/old_x/2026_11_18.csv", body, "text/csv")
-    assert len(docs.list_individual(s3, T, STORE)) == 2
-    assert complete(s3, monkeypatch)[2] == 8
+    r = persist(s3, "a.mp4")
+    assert r["individual_csv"] == "svc_test/12-2026/01-12-2026/50/litter-detection/2026_12_01.csv"
+    old_key = "svc_test/50/11-2026/28-11-2026/litter-detection/2026_11_28.csv"     # earlier store-first order
+    rows: list = []
+    docs.merge_analysis(rows, store_key=STORE, cart_id=50, store_name="", entries=entries("old.mp4", "2026-11-28"),
+                        source={"key": "old.mp4", "etag": "", "lastModified": ""}, now="2026-11-28T12:00:00+05:30")
+    docs.put_once(s3, T, old_key, dc.to_csv(rows).encode(), "text/csv")
+    assert docs.parse_day_key(T, old_key)["store"] == "50"
+    assert docs.parse_day_key(T, r["individual_csv"])["store"] == "50"
+    assert docs.parse_day_key(T, "svc_test/11-2026/01-12-2026/50/litter-detection/2026_12_01.csv") is None  # month != day
+    assert docs.list_day_csvs(s3, T, STORE) == [old_key, r["individual_csv"]]
+    _, got, n = complete(s3, monkeypatch)
+    assert n == 8 and {s["key"] for r in got for s in json.loads(r["sourceFiles"])} == {"a.mp4", "old.mp4"}
+
+
+def test_split_by_source_and_ref_for_source():
+    s3 = FakeS3()
+    ra, rb = persist(s3, "a.mp4"), persist(s3, "b.jpg", n=1)
+    parts = docs.split_by_source(day_rows(s3))
+    assert sorted(parts) == ["a.mp4", "b.jpg"] and len(parts["a.mp4"][0]["entries"]) == 4
+    assert [x["key"] for x in parts["b.jpg"][0]["sourceFiles"]] == ["b.jpg"]
+    pics = {ra["folder"][len(BASE):-1]: "1", rb["folder"][len(BASE):-1]: "1"}
+    assert docs.ref_for_source("a.mp4", pics) == ra["folder"][len(BASE):-1]
+    assert docs.ref_for_source("zz.jpg", pics, "AB" * 16).startswith("zz_abababababab_")   # no picture stored
 
 
 def test_unresolved_store_stores_nothing():
@@ -204,25 +225,46 @@ def test_unresolved_store_stores_nothing():
     assert s3.objs == {}
 
 
-def test_rebuild_applies_analyses_in_order_latest_wins():
-    s3 = FakeS3()
-    persist(s3, "a.mp4", analysed_at="2026-12-01T10:00:00+05:30")
-    persist(s3, "a.mp4", seed="v2", status="litter_detected", analysed_at="2026-12-01T12:00:00+05:30")
-    rows = docs.rebuild_rows(s3, T, store=STORE)
-    (row,) = rows
-    assert len(row["entries"]) == 4 and {e["detectionStatus"] for e in row["entries"]} == {"litter_detected"}
-
-
 def test_other_stores_keep_their_own_folders(monkeypatch):
     s3 = FakeS3()
     persist(s3, "a.mp4")
     r = persist(s3, "b.mp4", store="store_12")
-    assert r["folder"].startswith("svc_test/store_12/")
+    assert r["individual_csv"] == "svc_test/12-2026/01-12-2026/store_12/litter-detection/2026_12_01.csv"
     _, rows, n = complete(s3, monkeypatch)
     assert n == 8 and sorted(r["storeKey"] for r in rows) == [STORE, "store_12"]
 
 
-def test_writes_stay_inside_the_prefix():
+def test_concurrent_writer_is_never_overwritten():
     s3 = FakeS3()
+    persist(s3, "a.mp4")
+    real_put = s3.put_object
+    raced = {"done": False}
+
+    def racing_put(**kw):                    # another process merges b.mp4 into the day CSV just before our write
+        if kw["Key"] == DAY_CSV and not raced["done"]:
+            raced["done"] = True
+            rs = docs.parse(s3.objs[DAY_CSV].decode(), DAY_CSV)
+            docs.merge_analysis(rs, store_key=STORE, cart_id=50, store_name="", entries=entries("b.mp4"),
+                                source={"key": "b.mp4", "etag": "1" * 32, "lastModified": ""},
+                                now="2026-12-01T10:00:01+05:30")
+            body = dc.to_csv(rs).encode()
+            real_put(Bucket="bucket", Key=DAY_CSV, Body=body, ContentType="text/csv",
+                     ChecksumSHA256=base64.b64encode(hashlib.sha256(body).digest()).decode(),
+                     IfMatch=s3.etags[DAY_CSV])
+        return real_put(**kw)
+
+    s3.put_object = racing_put
+    r = persist(s3, "c.mp4")
+    (row,) = day_rows(s3)
+    assert {s["key"] for s in row["sourceFiles"]} == {"a.mp4", "b.mp4", "c.mp4"} and len(row["entries"]) == 12
+    assert r["day_csv"]["attempts"] == 2
+
+
+def test_malformed_day_csv_is_left_untouched():
+    s3 = FakeS3()
+    s3.objs[DAY_CSV], s3.etags[DAY_CSV] = b"a,b\r\n1,2\r\n", '"x"'
+    with pytest.raises(docs.DocumentError, match="different header"):
+        persist(s3, "a.mp4")
+    assert s3.objs[DAY_CSV] == b"a,b\r\n1,2\r\n"
     with pytest.raises(docs.DocumentError, match="outside the prefix"):
         docs.put_once(s3, T, "other/x.jpg", b"x", "image/jpeg")

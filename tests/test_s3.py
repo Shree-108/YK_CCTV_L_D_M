@@ -53,8 +53,19 @@ class FakeS3:
             raise ClientError("NoSuchKey")
         return {"Body": io.BytesIO(self.objs[Key]), "ETag": self.etags[Key]}
 
-    def list_objects_v2(self, *, Bucket, Prefix, ContinuationToken=None, MaxKeys=None):
-        return {"Contents": [{"Key": k} for k in sorted(self.objs) if k.startswith(Prefix)], "IsTruncated": False}
+    def delete_object(self, *, Bucket, Key):
+        self.objs.pop(Key, None)
+        self.etags.pop(Key, None)
+        return {}
+
+    def list_objects_v2(self, *, Bucket, Prefix, ContinuationToken=None, MaxKeys=None, Delimiter=None):
+        keys = [k for k in sorted(self.objs) if k.startswith(Prefix)]
+        if not Delimiter:
+            return {"Contents": [{"Key": k} for k in keys], "IsTruncated": False}
+        dirs = sorted({Prefix + k[len(Prefix):].split(Delimiter)[0] + Delimiter for k in keys
+                       if Delimiter in k[len(Prefix):]})
+        return {"Contents": [{"Key": k} for k in keys if Delimiter not in k[len(Prefix):]],
+                "CommonPrefixes": [{"Prefix": d} for d in dirs], "IsTruncated": False}
 
 
 # ============================================================================================ layout

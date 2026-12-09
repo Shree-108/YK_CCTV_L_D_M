@@ -32,17 +32,20 @@ Code: `backend/service/`.
    of the picture is checked instead (source `fallback`) - the pavement check never blocks detection. The detector sees the unchanged full frame; boxes off the pavement are excluded.
 6. S3 (`backend/service/documents.py`), in this order; the job is COMPLETED only after all of it:
 
-       s3://<LDM_S3_BUCKET>/<LDM_S3_PREFIX>{cart}/{MM-YYYY}/{DD-MM-YYYY}/litter-detection/
+       s3://<LDM_S3_BUCKET>/<LDM_S3_PREFIX>{MM-YYYY}/{DD-MM-YYYY}/{cart}/litter-detection/
          {analysis_id}_screenshot_01.jpg ..   annotated pictures (video: one per moment, image: 1)
-         {analysis_id}.csv                    the analysis' single CSV: every screenshot's result
+         YYYY_MM_DD.csv                       ONE CSV of the folder: every processed file of that cart and day
 
-   Flat: no `img/` / `csv/` / per-analysis sub-folders, no originals or roi.json in S3. The cumulative
+   Flat: no `img/` / `csv/` / per-analysis sub-folders, no CSV per image, no originals or roi.json in S3. Each analysis
+   is merged into the day CSV (conditional write); a re-run of a file replaces that file's entries, never adds them
+   twice. Files with `selfie` in the name (any case) are never analysed: the scan lists them as skipped,
+   `/api/v1/analyze` answers `{"status": "skipped"}`, UI uploads are refused (422). The cumulative
    `YYYY_MM_DD_complete.csv` is built on demand by `GET /api/v1/reports/complete.csv` (not stored). Analyses stored in
-   the earlier `img/{analysis_id}/` + `csv/{analysis_id}/` layout are still read.
+   the earlier `img/{analysis_id}/` + `csv/{analysis_id}/` layout, and results stored under the earlier cart-first order `{cart}/{MM-YYYY}/{DD-MM-YYYY}/litter-detection/`, are still read (never written).
 
-   e.g. `s3://ai-training-bot/detection/54/12-2026/08-12-2026/litter-detection/...` (bucket `ai-training-bot`,
-   prefix `detection/`; the same day folder also holds other detection types such as `uniform-detection/`).
-   `{cart}` = the cart number of a `cart_<N>` store (`cart_54` -> `54`, like the source folders `training_bot/54/`).
+   e.g. `s3://ai-training-bot/detection/12-2026/08-12-2026/54/litter-detection/...` (bucket `ai-training-bot`,
+   prefix `detection/`; the same cart folder also holds other detection types such as `uniform-detection/`).
+   `{cart}` = the cart number of a `cart_<N>` store (`cart_54` -> `54`, like the source folders `training_bot/12-2026/08-12-2026/54/`).
    The day folder = the source folder's day for an `s3_uri` input, else the analysis day (IST).
 
    Folder day = processing day (IST); the complete CSV merges every per-analysis CSV of the store (latest analysis of
@@ -90,30 +93,36 @@ request returns only after the pictures and CSVs are stored in S3 (allow a long 
 
 | field | required | example |
 |---|---|---|
-| `s3_uri` | one of the two | `s3://ai-training-bot/training_bot/54/12-2026/08-12-2026/counter_a0ff3a60fd5b02de.jpg` - a file already in S3 (bucket in `LDM_SOURCE_BUCKETS`). From `.../<cart>/<MM-YYYY>/<DD-MM-YYYY>/<file>`: store `cart_<cart>` (also when not in store_config.json; name left blank), capture day and result day folder |
+| `s3_uri` | one of the two | `s3://ai-training-bot/training_bot/12-2026/08-12-2026/54/counter_a0ff3a60fd5b02de.jpg` - a file already in S3 (bucket in `LDM_SOURCE_BUCKETS`). From `.../<MM-YYYY>/<DD-MM-YYYY>/<cart>/<file>` (the earlier order `.../<cart>/<MM-YYYY>/<DD-MM-YYYY>/<file>` is still recognised): store `cart_<cart>` (also when not in store_config.json; name left blank), capture day and result day folder |
 | `file` | one of the two | multipart upload of an image (.jpg .jpeg .png .webp .bmp) or a video (.mp4 .mov .avi .mkv .m4v .webm); `video` = earlier name |
 | `recording_date` | no | `2026-11-19` or `2026-11-19T16:30:13`; else the S3 day folder, the NVR file name's time, or the analysis date (marked) |
 | `store_id` | no | `cart_54` or `54` (must match the cart folder of `s3_uri`); default `default_store` |
 | `camera_id` | no | `CAM_A` |
 
 ```bash
-curl -sS -X POST http://127.0.0.1:8000/api/v1/analyze -H "Content-Type: application/json"   -d '{"s3_uri": "s3://ai-training-bot/training_bot/54/12-2026/08-12-2026/counter_a0ff3a60fd5b02de.jpg"}'
+curl -sS -X POST http://127.0.0.1:8000/api/v1/analyze -H "Content-Type: application/json"   -d '{"s3_uri": "s3://ai-training-bot/training_bot/12-2026/08-12-2026/54/counter_a0ff3a60fd5b02de.jpg"}'
 curl -sS -X POST http://127.0.0.1:8000/api/v1/analyze -F "file=@/path/to/20261208_..._163015.mp4" -F "store_id=cart_50"
 ```
 
 Extra errors for `s3_uri`: 403 bucket not allowed, 404 object missing, 422 path points into the results / store_id
 contradicts the cart folder, 503 the object cannot be read. The source object is only read, never changed.
 
+**Overwrite (S3 inputs).** An `s3_uri` input replaces its earlier result: once the new result is stored and verified,
+the outputs of earlier analyses of the same file name in the same cart / day output folder are deleted. They're
+listed in `s3.replaced`. An identical re-run writes and deletes nothing. If the delete fails (for example, no
+`s3:DeleteObject`), the new result is kept and `s3.replace_error` says why. Uploads (`file`) never delete anything,
+because two uploads with the same name can be different files.
+
 200 response (abridged):
 
 ```json
 {"status": "success", "kind": "video", "job_id": "…_d263c1f263", "file": "20261208_…_163015.mp4",
- "message": "Video 20261208_…_163015.mp4 analysed (4 screenshot(s), 1 with litter); annotated image(s) and CSV stored in s3://ai-training-bot/detection/50/12-2026/08-12-2026/litter-detection/",
+ "message": "Video 20261208_…_163015.mp4 analysed (4 screenshot(s), 1 with litter); annotated image(s) and CSV stored in s3://ai-training-bot/detection/12-2026/08-12-2026/50/litter-detection/",
  "store": {"storeKey": "cart_50", "cartId": "50", "storeName": ""},
  "s3": {"bucket": "ai-training-bot",
-        "folder": "detection/50/12-2026/08-12-2026/litter-detection/",
+        "folder": "detection/12-2026/08-12-2026/50/litter-detection/",
         "screenshots": ["…/litter-detection/<analysis_id>_screenshot_01.jpg", "…"],
-        "csv": "detection/50/12-2026/08-12-2026/litter-detection/<analysis_id>.csv",
+        "csv": "detection/12-2026/08-12-2026/50/litter-detection/2026_12_08.csv",
         "already_stored": false},
  "entries": [ … ], "screenshots": [{"idx": 1, "outcome": "LITTER_DETECTED", … }], "duration_sec": 41.2}
 ```
@@ -135,6 +144,41 @@ folder; capturedAt when the file carries no recording time). Without it the anal
 complete CSV of the day, same 11 columns. `GET /api/v1/health` -> model, ROI (model, loaded, mode), S3 target,
 default store, `"database": null`. `GET /api/sampled/jobs/{id}/frames/{n}/original.jpg` -> the original screenshot (memory / S3).
 
+### Folder scan: every file of a day
+
+`POST /api/v1/scan` finds the inputs by itself. It lists the cart folders of the day under the source root
+(`s3://ai-training-bot/training_bot/` by default) and takes every image and video in
+`<MM-YYYY>/<DD-MM-YYYY>/<cart>/` for the day. By default (`overwrite: true`), every file is analysed and an existing
+result of the same file in the output folder is overwritten (see "Overwrite" above). With `"overwrite": false`, files
+that already have results are skipped, so only new files are processed. The files are analysed one after the other,
+exactly as `/api/v1/analyze` does with an `s3_uri`. By default the call waits and answers 200 with every file's
+result and a `status` of `success`, `partial` or `failed`, so give the client a long timeout. With `"wait": false` it
+answers 202 at once, and the progress is at `GET /api/v1/scan/{id}`. One scan runs at a time.
+
+| field (JSON, all optional) | default | example |
+|---|---|---|
+| `s3_prefix` | `LDM_SCAN_ROOT`, else `s3://ai-training-bot/training_bot/` | the source root; bucket in `LDM_SOURCE_BUCKETS` |
+| `date` | today (India time) | `2026-12-08` (not in the future) |
+| `cart` | every cart folder | `54`, `cart_54` or `["54", "55"]` |
+| `overwrite` | `true` | `false` skips files that already have results instead of overwriting them |
+| `wait` | `true` | `false`: answer 202 at once, the scan continues in the background |
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/api/v1/scan -H "Content-Type: application/json" -d '{"date": "2026-12-08"}'
+curl -s http://127.0.0.1:8000/api/v1/scan/<scan_id>     # progress: state running / done / failed, per-file results
+curl -s http://127.0.0.1:8000/api/v1/scans              # recent scans (kept in memory; a restart forgets them)
+```
+
+Each file in the answer has `cart`, `file`, `s3_uri`, `kind` and `state`, which is one of `pending`, `running`,
+`done`, `skipped` or `failed`. Done files also have `screenshots`, `litter_screenshots`, `screenshot_keys`, `csv` and
+`replaced` (the earlier output keys deleted);
+failed files have `error`. `counts` sums the states. Only files directly in a day folder count: sub-folders and other
+file types are ignored.
+
+Errors: 403 bucket not allowed, 409 a scan is running, 422 bad `date` / `cart` / `s3_prefix`, 503 listing failed.
+IAM: `s3:ListBucket` on the source bucket (root prefix), `s3:GetObject` on the source keys, and `s3:DeleteObject`
+on the output prefix for overwriting.
+
 ## Environment
 
 | variable | default | purpose |
@@ -144,6 +188,7 @@ default store, `"database": null`. `GET /api/sampled/jobs/{id}/frames/{n}/origin
 | `LDM_S3_BUCKET` | `yk-litter-detection-data` | `.env`: `ai-training-bot` |
 | `LDM_S3_PREFIX` | *(empty)* | root folder for the documents; `.env`: `detection/` |
 | `LDM_SOURCE_BUCKETS` | the output bucket | buckets an `s3_uri` may read from (comma separated) |
+| `LDM_SCAN_ROOT` | `s3://ai-training-bot/training_bot/` | default source root of `POST /api/v1/scan` |
 | `LDM_MODEL_PATH` | `models/litter_yolo/v3_store_cctv/best.pt` | production weights (read only) |
 | `LDM_STORE_CONFIG` | `config/store_config.json` | store master data |
 | `LDM_MAX_UPLOAD_MB` | `2048` | video upload limit |
@@ -163,8 +208,9 @@ No database variable exists for the service.
          http://127.0.0.1:8100/api/v1/analyze
 
 IAM: the service needs `s3:GetObject`, `s3:PutObject` on `arn:aws:s3:::<bucket>/<prefix>*` and `s3:ListBucket` on the
-bucket (prefix-restricted). For `s3_uri` inputs, it also needs `s3:GetObject` on the source keys (`LDM_SOURCE_BUCKETS`).
-It never deletes.
+bucket (prefix-restricted). For `s3_uri` inputs, it also needs `s3:GetObject` on the source keys (`LDM_SOURCE_BUCKETS`)
+and `s3:DeleteObject` on `<bucket>/<prefix>*`. It deletes only earlier outputs of a re-analysed S3 input (see
+"Overwrite"), never a source file.
 
 **In the main backend.** `backend/main.py` (the dashboard API, port 8000, `/ldm-api/` behind Nginx) mounts the same
 `/api/v1/analyze`, `/api/v1/health` and `/api/v1/reports/complete.csv` (`v1_router` in `backend/service/app.py`). So

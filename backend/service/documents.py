@@ -2,34 +2,33 @@
 
 Layout (``LDM_S3_PREFIX`` = optional root, e.g. ``detection/``; ``{MM-YYYY}/{DD-MM-YYYY}`` = the analysis day, India
 time - the source folder's day for an S3 input; ``{cart}`` = the cart number of a ``cart_<N>`` store (``54``), else the
-storeKey; ``<base>`` = ``<prefix>{cart}/{MM-YYYY}/{DD-MM-YYYY}/litter-detection/``), e.g.
-``s3://ai-training-bot/detection/54/12-2026/08-12-2026/litter-detection/`` - flat, no sub-folders::
+storeKey; ``<base>`` = ``<prefix>{MM-YYYY}/{DD-MM-YYYY}/{cart}/litter-detection/`` - the same month / day / cart order
+as the source folders ``training_bot/{MM-YYYY}/{DD-MM-YYYY}/{cart}/``), e.g.
+``s3://ai-training-bot/detection/12-2026/08-12-2026/54/litter-detection/`` - flat, no sub-folders::
 
-    <base>{analysis_id}_screenshot_01.jpg ..   annotated pictures (video: 4, image: 1)
-    <base>{analysis_id}.csv                    the analysis' single CSV: every screenshot's result
+    <base>{analysis_id}_screenshot_01.jpg ..   annotated pictures (video: one per moment, image: 1)
+    <base>YYYY_MM_DD.csv                       ONE CSV of the folder: every processed image / video of the day
 
-The cumulative ``YYYY_MM_DD_complete.csv`` is built on demand from these CSVs (GET /api/v1/reports/complete.csv),
-not stored. Analyses stored in the earlier ``<base>img/{analysis_id}/`` + ``<base>csv/{analysis_id}/`` layout are
-still read.
+The cumulative ``YYYY_MM_DD_complete.csv`` (every day, every store) is built on demand (GET
+/api/v1/reports/complete.csv), not stored. Results of the earlier layouts - ``<base>img/{analysis_id}/`` +
+``<base>csv/{analysis_id}/``, and one ``<base>{analysis_id}.csv`` per analysis - are still read, and so are results
+stored under the earlier store-first order ``<prefix>{cart}/{MM-YYYY}/{DD-MM-YYYY}/litter-detection/`` (never written).
 
-* ``storeKey`` = the resolved store of config/store_config.json (``cart_unassigned`` only when the config cannot
-  resolve any store, not even its ``default_store``).
-* ``YYYY_MM_DD`` of the complete CSV = the processing (export) day.
+* ``storeKey`` = the resolved store of config/store_config.json (``cart_unassigned`` is refused).
+* ``YYYY_MM_DD`` of the day CSV = the day of its folder; of the complete CSV = the processing (export) day.
 * ``analysis_id`` = ``<file stem>_<12 hex of the input's SHA-256>_<10 hex of the analysis fingerprint>``. The
   fingerprint covers the entries, the store, the ROI and the bytes of every stored picture, so a RETRY of the same
-  analysis (same input, same results) writes the same files and completes them; a REANALYSIS with changed results
-  gets its own files and never touches the earlier ones.
-* Both CSVs use the 11-column store/day document schema (backend/services/daily_csv.py): one row per store and recording
-  day, ``entries`` merged inside that row, ``sourceFiles`` one item per input file. One video contributes its four
-  screenshot entries, one image one entry.
+  analysis (same input, same results) writes the same pictures; a REANALYSIS with changed results gets new pictures.
+* The CSVs use the 11-column store/day document schema (backend/services/daily_csv.py): one row per store and recording
+  day, ``entries`` merged inside that row, ``sourceFiles`` one item per input file.
 
-Write rules - nothing valid is ever overwritten:
-* pictures and the analysis CSV are created with ``If-None-Match: *``. On a retry an object that already holds the
-  same bytes counts as done; different bytes are refused (409) - with the fingerprinted name that only happens when a
-  stored object was tampered with. An existing analysis CSV is accepted when it holds exactly this analysis' entries.
-* the complete CSV merges the analysis CSVs in analysis order; an entry is identified by (sourceFile, imageName), so
-  the latest analysis of an input counts, once.
-* every write carries its SHA-256 and is verified.
+Write rules:
+* pictures are created with ``If-None-Match: *``. On a retry an object that already holds the same bytes counts as
+  done; different bytes are refused (409).
+* the day CSV is read -> validated -> merged -> written with ``If-Match`` on the ETag that was read (or
+  ``If-None-Match: *`` when it is created); a conflict re-reads and merges again. The entries of an input file
+  (sourceFile) are those of its LATEST analysis: a retry changes nothing, a reanalysis replaces them (never twice).
+* every write carries its SHA-256 and is verified; the day CSV is read back and checked for the new entries.
 * writes are restricted to keys under the prefix; a malformed or foreign existing document is left untouched (409).
 """
 from __future__ import annotations
@@ -58,12 +57,35 @@ CSV_DIR = "csv"
 STORE_DIR_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 CART_KEY_RE = re.compile(r"^cart_(\d{1,9})$")      # storeKey of a cart -> its folder is the bare cart number
 REF_RE = re.compile(r"^[A-Za-z0-9_-]{1,120}$")
-_DAYPATH = r"(\d{2})-(\d{4})/(\d{2})-(\d{2})-(\d{4})"
-_STORE = r"([A-Za-z0-9._-]{1,64})"
-INDIVIDUAL_RE = re.compile(rf"^{_STORE}/{_DAYPATH}/{OUTPUT_DIR}/([A-Za-z0-9_-]{{1,120}})\.csv$")   # flat layout
-LEGACY_INDIVIDUAL_RE = re.compile(rf"^{_STORE}/{_DAYPATH}/{OUTPUT_DIR}/{CSV_DIR}/([A-Za-z0-9_-]{{1,120}})/"
-                                  r"(\d{4}_\d{2}_\d{2})\.csv$")       # earlier img/ + csv/ layout (read only)
-COMPLETE_RE = re.compile(rf"^{_STORE}/{_DAYPATH}/{OUTPUT_DIR}/{CSV_DIR}/(\d{{4}})_(\d{{2}})_(\d{{2}})_complete\.csv$")
+_MONTH = r"(?P<mm>\d{2})-(?P<my>\d{4})"
+_DAY = r"(?P<dd>\d{2})-(?P<dm>\d{2})-(?P<dy>\d{4})"
+_STORE = r"(?P<store>[A-Za-z0-9._-]{1,64})"
+_REF = r"(?P<ref>[A-Za-z0-9_-]{1,120})"
+_FILEDAY = r"(?P<fy>\d{4})_(?P<fm>\d{2})_(?P<fd>\d{2})"
+# Store/day part of a results key: the current layout {MM-YYYY}/{DD-MM-YYYY}/{store} (written), then the earlier
+# {store}/{MM-YYYY}/{DD-MM-YYYY} (results stored before the change; read only). The two never match the same key.
+_LAYOUTS = (f"{_MONTH}/{_DAY}/{_STORE}", f"{_STORE}/{_MONTH}/{_DAY}")
+
+
+def _layout_res(tail: str) -> tuple[re.Pattern[str], ...]:
+    return tuple(re.compile(rf"^{base}/{OUTPUT_DIR}/{tail}$") for base in _LAYOUTS)
+
+
+INDIVIDUAL_RE = _layout_res(rf"{_REF}\.csv")                                     # flat per-analysis layout
+LEGACY_INDIVIDUAL_RE = _layout_res(rf"{CSV_DIR}/{_REF}/\d{{4}}_\d{{2}}_\d{{2}}\.csv")   # earlier img/ + csv/ (read only)
+DAY_CSV_RE = _layout_res(rf"{_FILEDAY}\.csv")                                    # one per folder
+SHOT_NAME_RE = re.compile(r"^([A-Za-z0-9_-]{1,120})_screenshot_\d{2}\.jpg$")
+COMPLETE_RE = _layout_res(rf"{CSV_DIR}/{_FILEDAY}_complete\.csv")
+
+
+def _match(patterns: Iterable[re.Pattern[str]], rel: str) -> Optional[dict[str, str]]:
+    """Groups of the first layout that matches ``rel`` and whose month folder is its day folder's month, else None."""
+    for p in patterns:
+        m = p.fullmatch(rel)
+        if m:
+            g = m.groupdict()
+            return g if (g["mm"], g["my"]) == (g["dm"], g["dy"]) else None
+    return None
 SCREENSHOT = "screenshot_{:02d}.jpg"
 ORIGINAL = "original_{:02d}.jpg"
 ROI_JSON = "roi.json"
@@ -125,7 +147,8 @@ def analysis_ref(in_ref: str, fp: str) -> str:
 
 
 def store_dir(store_key: str) -> str:
-    """The store folder: the bare cart number for a ``cart_<N>`` store (as the source folders ``training_bot/<N>/``),
+    """The store folder: the bare cart number for a ``cart_<N>`` store (as the source folders
+    ``training_bot/{MM-YYYY}/{DD-MM-YYYY}/<N>/``),
     else the storeKey; a folder name is returned unchanged. Outputs are never filed under ``cart_unassigned``: an analysis whose store cannot be resolved
     from config/store_config.json (not even its ``default_store``) is refused, nothing is stored."""
     if not store_key or store_key.lower() in (UNASSIGNED_DIR, "unassigned"):
@@ -142,8 +165,8 @@ def day_dir(day: str) -> str:
 
 
 def output_dir(t: Target, store_key: str, day: dt.date) -> str:
-    """``<prefix>{storeKey}/{MM-YYYY}/{DD-MM-YYYY}/litter-detection/`` of one processing day."""
-    return f"{t.prefix}{store_dir(store_key)}/{day:%m-%Y}/{day:%d-%m-%Y}/{OUTPUT_DIR}/"
+    """``<prefix>{MM-YYYY}/{DD-MM-YYYY}/{store}/litter-detection/`` of one processing day."""
+    return f"{t.prefix}{day:%m-%Y}/{day:%d-%m-%Y}/{store_dir(store_key)}/{OUTPUT_DIR}/"
 
 
 def folder(t: Target, store_key: str, ref: str, day: Optional[dt.date] = None) -> str:
@@ -166,6 +189,22 @@ def img_of(analysis_folder: str, to: str = IMG_DIR) -> str:
     return f"{head}/{to}/{ref}/"
 
 
+def day_csv_key(t: Target, store_key: str, day: dt.date) -> str:
+    """``<base>YYYY_MM_DD.csv``: the one CSV of a store's day folder."""
+    return f"{output_dir(t, store_key, day)}{day:%Y_%m_%d}.csv"
+
+
+def parse_day_key(t: Target, key: str) -> Optional[dict[str, Any]]:
+    """{store, base, day} of a day CSV key, else None."""
+    if not key.startswith(t.prefix):
+        return None
+    g = _match(DAY_CSV_RE, key[len(t.prefix):])
+    if not g or (g["fy"], g["fm"], g["fd"]) != (g["dy"], g["dm"], g["dd"]):
+        return None                                     # the file's date must be its folder's day
+    return {"store": g["store"], "base": key.rsplit("/", 1)[0] + "/",
+            "day": dt.date(int(g["fy"]), int(g["fm"]), int(g["fd"]))}
+
+
 def complete_key(t: Target, store_key: str, export_day: dt.date) -> str:
     return f"{output_dir(t, store_key, export_day)}{CSV_DIR}/{export_day:%Y_%m_%d}_complete.csv"
 
@@ -177,14 +216,16 @@ def parse_individual_key(t: Target, key: str) -> Optional[dict[str, Any]]:
     if not key.startswith(t.prefix):
         return None
     rel = key[len(t.prefix):]
-    m = INDIVIDUAL_RE.fullmatch(rel)
-    if m and m.group(2) == m.group(5) and not m.group(7).endswith("_complete"):   # MM of {MM-YYYY} == MM of day
-        return {"store": m.group(1), "ref": m.group(7), "folder": key[:-len(".csv")] + "_", "csv_folder": None}
-    m = LEGACY_INDIVIDUAL_RE.fullmatch(rel)
-    if not m or m.group(2) != m.group(5):
+    if any(p.fullmatch(rel) for p in DAY_CSV_RE):
+        return None                                     # the day CSV, not one analysis
+    g = _match(INDIVIDUAL_RE, rel)
+    if g and not g["ref"].endswith("_complete"):
+        return {"store": g["store"], "ref": g["ref"], "folder": key[:-len(".csv")] + "_", "csv_folder": None}
+    g = _match(LEGACY_INDIVIDUAL_RE, rel)
+    if not g:
         return None
     cf = key.rsplit("/", 1)[0] + "/"
-    return {"store": m.group(1), "ref": m.group(7), "folder": img_of(cf), "csv_folder": cf}
+    return {"store": g["store"], "ref": g["ref"], "folder": img_of(cf), "csv_folder": cf}
 
 
 def today() -> dt.date:
@@ -226,7 +267,7 @@ def _entry_key(e: dict[str, Any]) -> tuple[str, str]:
 
 def merge_analysis(rows: list[dict[str, Any]], *, store_key: str, cart_id: Any, store_name: str,
                    entries: list[dict[str, Any]], source: dict[str, str], now: str,
-                   created_at: Optional[str] = None) -> dict[str, int]:
+                   created_at: Optional[str] = None, replace_source: bool = False) -> dict[str, int]:
     """Merge one analysis' entries into the store/day rows (in place), split by recording day.
 
     An entry is identified by (sourceFile, imageName): absent -> added; identical -> unchanged (retry / repeated
@@ -235,7 +276,21 @@ def merge_analysis(rows: list[dict[str, Any]], *, store_key: str, cart_id: Any, 
     by_day: dict[str, list[dict[str, Any]]] = {}
     for e in entries:
         by_day.setdefault(dc.day_of(e["capturedAt"]), []).append(e)
-    out = {"added": 0, "replaced": 0, "duplicates": 0, "sources": 0}
+    out = {"added": 0, "replaced": 0, "duplicates": 0, "sources": 0, "removed": 0}
+    if replace_source:              # ``replace_source``: the input's earlier entries not in this analysis are dropped
+        names = {e.get("sourceFile") or "" for e in entries}
+        keep = {_entry_key(e) for e in entries}
+        for row in [r for r in rows if r["storeKey"] == store_key]:
+            stale = [e for e in row["entries"] if (e.get("sourceFile") or "") in names and _entry_key(e) not in keep]
+            if not stale:
+                continue
+            row["entries"] = [e for e in row["entries"] if e not in stale]
+            out["removed"] += len(stale)
+            have = {e.get("sourceFile") or "" for e in row["entries"]}
+            row["sourceFiles"] = [x for x in row["sourceFiles"] if x.get("key") in have or x.get("key") not in names]
+            row["totalEntries"], row["updatedAt"] = len(row["entries"]), now
+            if not row["entries"]:
+                rows.remove(row)
     for day in sorted(by_day):
         row = next((r for r in rows if r["storeKey"] == store_key and r["date"] == dc.day_start(day)), None)
         if row is None:
@@ -283,6 +338,32 @@ def merge_analysis(rows: list[dict[str, Any]], *, store_key: str, cart_id: Any, 
 
 
 merge_video = merge_analysis          # earlier name
+
+
+def split_by_source(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """The rows of a day CSV split per input file: {sourceFile: rows holding only its entries / sourceFiles item}."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        by: dict[str, list[dict[str, Any]]] = {}
+        for e in r["entries"]:
+            by.setdefault(e.get("sourceFile") or "", []).append(e)
+        for src, es in by.items():
+            out.setdefault(src, []).append({**r, "entries": es, "totalEntries": len(es),
+                                            "sourceFiles": [x for x in r["sourceFiles"] if x.get("key") == src]})
+    return out
+
+
+def ref_for_source(source_file: str, pictures: dict[str, str], etag: str = "") -> str:
+    """The analysis id of an input file in a day folder: its latest ``{analysis_id}_screenshot_0N.jpg`` (``pictures`` =
+    {analysis_id: last modified} of the folder), else (no picture stored, e.g. every screenshot an error) an id made
+    from the file name and its ETag."""
+    head = input_ref(source_file, "")
+    own = re.compile(re.escape(head) + r"[0-9a-f]{12}_[0-9a-f]{10}")
+    hits = sorted((m, r) for r, m in pictures.items() if own.fullmatch(r))
+    if hits:
+        return hits[-1][1]
+    tag = re.sub(r"[^0-9a-f]", "", (etag or "").lower())
+    return f"{head}{(tag + '0' * 12)[:12]}_{'0' * 10}"
 
 
 def individual_csv(*, store_key: str, cart_id: Any, store_name: str, entries: list[dict[str, Any]],
@@ -361,10 +442,10 @@ def previous_complete(s3: Any, t: Target, store: str, day: dt.date) -> Optional[
     """Key of the store's latest complete CSV of a day before ``day`` (None when there is none)."""
     best: Optional[tuple[dt.date, str]] = None
     for k in s3core.list_keys(s3, t.bucket, t.prefix):
-        m = COMPLETE_RE.fullmatch(k[len(t.prefix):]) if k.startswith(t.prefix) else None
-        if not m or m.group(1) != store:
+        g = _match(COMPLETE_RE, k[len(t.prefix):]) if k.startswith(t.prefix) else None
+        if not g or g["store"] != store:
             continue
-        d = dt.date(int(m.group(7)), int(m.group(8)), int(m.group(9)))
+        d = dt.date(int(g["fy"]), int(g["fm"]), int(g["fd"]))
         if d < day and (best is None or d > best[0]):
             best = (d, k)
     return best[1] if best else None
@@ -379,27 +460,20 @@ def new_day_rows(s3: Any, t: Target, store: str, day: dt.date, exclude: Iterable
     return rebuild_rows(s3, t, store=store, exclude=exclude, rows=rows)
 
 
-def update_complete(s3: Any, t: Target, *, store_key: str, cart_id: Any, store_name: str,
-                    entries: list[dict[str, Any]], source: dict[str, str], now: Optional[str] = None,
-                    export_day: Optional[dt.date] = None, exclude: Iterable[str] = ()) -> dict[str, Any]:
-    """Merge one analysis into the store's complete CSV of the export day (created from the store's per-analysis
-    CSVs - except ``exclude``, this analysis' own - when it does not exist yet)."""
-    day = export_day or today()
-    key = complete_key(t, store_key, day)
+def update_day_csv(s3: Any, t: Target, key: str, *, store_key: str, cart_id: Any, store_name: str,
+                   entries: list[dict[str, Any]], source: dict[str, str], now: Optional[str] = None,
+                   created_at: Optional[str] = None) -> dict[str, Any]:
+    """Merge one analysis into the day CSV ``key`` (created when absent): the input file's entries become exactly this
+    analysis' entries. Conditional write (If-Match / If-None-Match), re-read and re-merged on a conflict."""
     _guard(t, key)
     for attempt in range(RETRIES):
         stamp = now or dc.now_iso()
         text, etag = s3core.read_text(s3, t.bucket, key)
-        if etag is None:
-            rows = new_day_rows(s3, t, store_dir(store_key), day, exclude=exclude)
-            created_from = "per-analysis CSVs"
-        else:
-            rows = parse(text, key)
-            created_from = None
+        rows = parse(text, key) if etag is not None else []
         res = merge_analysis(rows, store_key=store_key, cart_id=cart_id, store_name=store_name, entries=entries,
-                             source=source, now=stamp)
+                             source=source, now=stamp, created_at=created_at, replace_source=True)
         total = sum(len(r["entries"]) for r in rows)
-        if not (res["added"] or res["replaced"] or res["sources"]) and etag is not None:
+        if not (res["added"] or res["replaced"] or res["sources"] or res["removed"]) and etag is not None:
             return {"key": key, "written": False, **res, "totalEntries": total}
         body = dc.to_csv(rows).encode("utf-8")
         cond = {"IfMatch": etag} if etag else {"IfNoneMatch": "*"}
@@ -417,24 +491,47 @@ def update_complete(s3: Any, t: Target, *, store_key: str, cart_id: Any, store_n
             stored = [json.dumps(e, sort_keys=True) for r in parse(back, key) for e in r["entries"]]
             if any(json.dumps(e, sort_keys=True) not in stored for e in entries):
                 raise DocumentError(f"{key}: read-back does not contain the new entries")
-            return {"key": key, "written": True, **res, "totalEntries": total, "attempts": attempt + 1,
-                    **({"created_from": created_from} if created_from else {})}
+            return {"key": key, "written": True, **res, "totalEntries": total, "attempts": attempt + 1}
         time.sleep(min(2.0, 0.1 * (attempt + 1)) * (0.5 + random.random()))
     raise DocumentError(f"{key}: gave up after {RETRIES} conflicting writers; nothing was overwritten")
 
 
+def list_day_csvs(s3: Any, t: Target, store: Optional[str] = None) -> list[str]:
+    """Keys of every day CSV under the prefix (optionally of one store), oldest day first."""
+    store = store_dir(store) if store is not None else None
+    found = [(p["day"], k) for k in s3core.list_keys(s3, t.bucket, t.prefix)
+             if (p := parse_day_key(t, k)) and (store is None or p["store"] == store)]
+    return [k for _, k in sorted(found)]
+
+
+def merge_rows(into: list[dict[str, Any]], rows: list[dict[str, Any]], *, replace_source: bool = False) -> None:
+    """Merge stored rows into ``into``, one input file at a time."""
+    for src, sub in split_by_source(rows).items():
+        for r in sub:
+            merge_analysis(into, store_key=r["storeKey"], cart_id=r["cartId"], store_name=r["storeName"],
+                           entries=r["entries"],
+                           source=(r["sourceFiles"] or [{"key": src, "etag": "", "lastModified": ""}])[0],
+                           now=r["lastSyncedAt"] or r["updatedAt"], created_at=r["createdAt"],
+                           replace_source=replace_source)
+
+
 def store_dirs(s3: Any, t: Target) -> list[str]:
-    return sorted({parse_individual_key(t, k)["store"] for k in list_individual(s3, t)})
+    stores = {parse_individual_key(t, k)["store"] for k in list_individual(s3, t)}
+    return sorted(stores | {parse_day_key(t, k)["store"] for k in list_day_csvs(s3, t)})
 
 
 def complete_text(s3: Any, t: Target, stores: Iterable[str] = ()) -> tuple[str, str, int]:
     """(file name, csv text, entries) of today's complete CSV over every store folder (+ ``stores``), built on demand
     (nothing is written): the store's latest complete CSV stored by the earlier layout (up to today), then every
-    per-analysis CSV replayed in analysis order."""
+    per-analysis CSV of the earlier layouts in analysis order, then every day CSV, oldest day first (the latest
+    analysis of an input file wins)."""
     day = today()
     rows: list[dict[str, Any]] = []
     for store in sorted(set(store_dirs(s3, t)) | {store_dir(s) for s in stores}):
-        rows.extend(new_day_rows(s3, t, store, day + dt.timedelta(days=1)))   # "before tomorrow" = up to today
+        own = new_day_rows(s3, t, store, day + dt.timedelta(days=1))          # "before tomorrow" = up to today
+        for k in list_day_csvs(s3, t, store):
+            merge_rows(own, parse(s3core.read_text(s3, t.bucket, k)[0], k), replace_source=True)
+        rows.extend(own)
     rows.sort(key=lambda r: (r["date"], r["storeKey"]))
     return f"{day:%Y_%m_%d}_complete.csv", dc.to_csv(rows), sum(len(r["entries"]) for r in rows)
 
@@ -442,26 +539,44 @@ def complete_text(s3: Any, t: Target, stores: Iterable[str] = ()) -> tuple[str, 
 def persist_analysis(s3: Any, t: Target, *, ref: str, store_key: str, cart_id: Any, store_name: str,
                      entries: list[dict[str, Any]], source: dict[str, str], screenshots: dict[int, bytes],
                      analysed_at: str, day: Optional[dt.date] = None, **_ignored: Any) -> dict[str, Any]:
-    """The annotated pictures ``<base>{analysis_id}_screenshot_0N.jpg`` and the single analysis CSV
-    ``<base>{analysis_id}.csv`` (every screenshot's result), directly in the store's ``litter-detection`` folder of the
-    processing day. Raises unless all of them are stored and verified. (``originals``, ``roi``, ``report_csv`` of
-    earlier callers are accepted and no longer stored.)"""
+    """The annotated pictures ``<base>{analysis_id}_screenshot_0N.jpg``, then the analysis merged into the folder's one
+    CSV ``<base>YYYY_MM_DD.csv`` (all processed images of the day). Raises unless all of it is stored and verified.
+    (``originals``, ``roi``, ``report_csv`` of earlier callers are accepted and not stored.)"""
     if not entries:
         raise DocumentError("no entries to store")
     day = day or today()
     fkey = folder(t, store_key, ref, day)
     shots = [put_once(s3, t, fkey + SCREENSHOT.format(idx), jpg, "image/jpeg")
              for idx, jpg in sorted(screenshots.items())]
-    ikey = analysis_csv_key(fkey)
-    body = individual_csv(store_key=store_key, cart_id=cart_id, store_name=store_name, entries=entries,
-                          source=source, analysed_at=analysed_at, synced_at=dc.now_iso()).encode("utf-8")
-    ind = put_individual(s3, t, ikey, body, entries)
+    key = day_csv_key(t, store_key, day)
+    res = update_day_csv(s3, t, key, store_key=store_key, cart_id=cart_id, store_name=store_name, entries=entries,
+                         source=source, now=dc.now_iso(), created_at=analysed_at)
     return {"base": output_dir(t, store_key, day), "folder": fkey, "csv_folder": None,
             "screenshots": [x["key"] for x in shots], "originals": [], "roi_json": None, "report_csv": None,
-            "individual_csv": ikey, "individual_existed": ind["existed"], "entries": len(entries)}
+            "individual_csv": key, "individual_existed": not res["written"], "entries": len(entries),
+            "day_csv": res}
 
 
 persist_video = persist_analysis      # earlier name
+
+
+def remove_previous(s3: Any, t: Target, *, store_key: str, day: dt.date, file_name: str, keep: str) -> list[str]:
+    """Delete the pictures of EARLIER analyses of the same source file (same name) in the same store / day folder:
+    ``<base><stem>_<sha12>_<fp10>_screenshot_0N.jpg`` (and a ``.csv`` of the earlier per-analysis layout) whose
+    analysis id is not ``keep``, the analysis just stored and verified (the day CSV already holds only its entries). Used for S3 inputs, whose cart / day / file name identify the file, so a re-run
+    overwrites the earlier result instead of adding a second one. Returns the deleted keys."""
+    base = output_dir(t, store_key, day)
+    head = base + input_ref(file_name, "")
+    own = re.compile(r"[0-9a-f]{12}_[0-9a-f]{10}(?:_" + SCREENSHOT.replace("{:02d}", r"\d{2}").replace(".", r"\.")
+                     + r"|\.csv)")
+    gone = []
+    for k in s3core.list_keys(s3, t.bucket, head):
+        if not own.fullmatch(k[len(head):]) or k.startswith(f"{base}{keep}_"):
+            continue                    # (a per-analysis .csv is obsolete - the day CSV holds the result - so it goes too)
+        _guard(t, k)
+        s3.delete_object(Bucket=t.bucket, Key=k)
+        gone.append(k)
+    return gone
 
 
 def sha256_hex(path: Any) -> str:

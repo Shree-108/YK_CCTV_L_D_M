@@ -275,7 +275,7 @@ def analyse_video(video: Path, original_name: str, recording: str, *, engine: An
 def resolve_store(export_settings: ge.Settings, store_id: Optional[str], cam: str) -> tuple[str, str, str, str]:
     """(storeKey, cartId, storeName, how) from config/store_config.json - the same rule as daily_csv._store.
 
-    A supplied ``cart_<N>`` that the config does not list (e.g. the cart of an S3 input ``training_bot/<N>/...``) is
+    A supplied ``cart_<N>`` that the config does not list (e.g. the cart of an S3 input ``training_bot/<MM-YYYY>/<DD-MM-YYYY>/<N>/...``) is
     that cart: storeKey ``cart_<N>``, cartId ``N``, storeName "" (never invented) - not the default store."""
     st, how = ge.resolve_store(export_settings.store_config, store_id, cam)
     m = re.fullmatch(r"cart_(\d{1,9})", store_id or "")
