@@ -183,7 +183,7 @@ def test_kill_switch_restores_full_frame(make_video, tmp_path, monkeypatch):
 
 # ---------------------------------------------------------------- S3 objects of a video
 @needs_v3
-def test_service_stores_originals_and_roi_json(make_video, monkeypatch):
+def test_service_stores_pictures_and_csv_flat(make_video, monkeypatch):
     from fastapi.testclient import TestClient
 
     from backend.service import app as appmod
@@ -213,15 +213,15 @@ def test_service_stores_originals_and_roi_json(make_video, monkeypatch):
             time.sleep(0.1)
         assert j["state"] == "done", j.get("error")
         folder = j["s3"]["folder"]
-        roi = json.loads(s._s3.objs[folder + "roi.json"])
-        assert roi["applied"] and roi["reliable"] and roi["polygons"]
-        assert all(f"{folder}original_0{n}.jpg" in s._s3.objs for n in range(1, 9))
+        assert sorted(s._s3.objs) == sorted([f"{folder}screenshot_0{n}.jpg" for n in range(1, 9)]
+                                            + [j["s3"]["individual_csv"]])      # no originals / roi.json in S3
         f0 = j["frames"][0]
-        assert f0["roi"]["applied"] and f0["image_size"] == [640, 360]
-        assert client.get(f0["original_url"]).content == s._s3.objs[folder + "original_01.jpg"]
+        assert f0["roi"]["applied"] and f0["roi"]["reliable"] and f0["roi"]["polygons"]
+        assert f0["image_size"] == [640, 360]
+        assert client.get(f0["original_url"]).content[:2] == b"\xff\xd8"         # original preview (in memory)
         # confirmed litter only from the pavement; the shelf box is excluded everywhere
         assert all(f["outcome"] == "LITTER_DETECTED" and f["counts"]["confirmed"] == 1 for f in j["frames"])
-        csv = s._s3.objs[f"{j['s3']['csv_folder']}2026_11_19.csv"].decode()
+        csv = s._s3.objs[j["s3"]["individual_csv"]].decode()
         assert csv.count("1 litter object") == 8 and "outside the monitored pavement" not in csv
         h = client.get("/api/v1/health").json()
         assert h["roi"]["enabled"] and h["roi"]["mode"] == "filter"

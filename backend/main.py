@@ -66,6 +66,12 @@ def create_app(cfg: Optional[AppConfig] = None, state: Optional[AppState] = None
     # Voice Analytics: forwards to the separate VIMS service (backend/voice/); independent of litter detection
     app.state.voice_client = VoiceClient(cfg)
     app.include_router(voice_router)
+    # Plain API of the S3 service (backend/service/app.py): POST /api/v1/analyze with an s3_uri or an upload ->
+    # analysis -> pictures + CSVs in S3; GET /api/v1/health; GET /api/v1/reports/complete.csv. Its model, S3 client and
+    # worker load on the first /api/v1 request, so the rest of this app starts and runs as before.
+    if cfg.s3_api:
+        from backend.service.app import v1_router
+        app.include_router(v1_router(links=False))
     return app
 
 

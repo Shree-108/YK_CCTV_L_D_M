@@ -165,7 +165,15 @@ No database variable exists for the service.
          http://127.0.0.1:8100/api/v1/analyze
 
 IAM: the service needs `s3:GetObject`, `s3:PutObject` on `arn:aws:s3:::<bucket>/<prefix>*` and `s3:ListBucket` on the
-bucket (prefix-restricted). It never deletes.
+bucket (prefix-restricted). For `s3_uri` inputs, it also needs `s3:GetObject` on the source keys (`LDM_SOURCE_BUCKETS`).
+It never deletes.
+
+**In the main backend.** `backend/main.py` (the dashboard API, port 8000, `/ldm-api/` behind Nginx) mounts the same
+`/api/v1/analyze`, `/api/v1/health` and `/api/v1/reports/complete.csv` (`v1_router` in `backend/service/app.py`). So
+on a server that runs the main app, you don't need to start this service separately. Differences:
+- The model and S3 client load on the first `/api/v1` request.
+- The response's screenshots carry no `*_url` links. The files are named by the S3 keys in `s3`.
+- `LDM_S3_API=off` leaves these routes out.
 
 ## Transition (existing UI)
 

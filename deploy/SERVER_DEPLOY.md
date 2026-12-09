@@ -137,6 +137,27 @@ ssh -i <key.pem> -L 8080:127.0.0.1:80 ubuntu@<server-ip>      # keep this open
 then browse to **http://localhost:8080/ldm**. From an allowed private / VPN address, `http://<server-address>/ldm`
 works directly.
 
+### Analysing a file that is already in S3
+
+The same API process (`yk-cctv-ldm-api`, port 8000) also serves `POST /api/v1/analyze` (see `docs/SERVICE.md`). Send
+the S3 path of an image or video. The API reads the file, analyses it, and writes the annotated pictures and CSVs to
+`LDM_S3_BUCKET` / `LDM_S3_PREFIX`. The call returns only when everything is stored, so give the client a long timeout
+for videos. The first `/api/v1` call after a restart also loads the model.
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/api/v1/analyze -H "Content-Type: application/json" \
+     -d '{"s3_uri": "s3://ai-training-bot/training_bot/54/12-2026/08-12-2026/counter_a0ff3a60fd5b02de.jpg"}'
+# through Nginx / the SSH tunnel: http://localhost:8080/ldm-api/api/v1/analyze
+```
+
+Needs in `.env`: `AWS_REGION`, `LDM_S3_BUCKET`, `LDM_S3_PREFIX`, and `LDM_SOURCE_BUCKETS` if the input files are in
+another bucket. The instance's IAM role, or the keys in `.env`, needs:
+- `s3:GetObject` on the input files
+- `s3:PutObject` on `<bucket>/<prefix>*`
+- `s3:ListBucket` on the results bucket
+
+There is no separate service to start.
+
 ## 6. Every release
 
 1. On your PC, commit and push to `main`.

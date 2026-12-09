@@ -52,6 +52,9 @@ class AppConfig:
     start_cameras: bool = field(default_factory=lambda: os.getenv("LM_START_CAMERAS", "false").lower() == "true")
     # /docs, /redoc and /openapi.json are off unless explicitly enabled (keep them off on a public server)
     enable_api_docs: bool = field(default_factory=lambda: os.getenv("LM_ENABLE_API_DOCS", "false").lower() == "true")
+    # /api/v1/* of the S3 service (backend/service/app.py) inside this app: analyse an s3_uri or an upload into S3.
+    # ON by default; its model and S3 client load on the first /api/v1 request. LDM_S3_API=off leaves it out.
+    s3_api: bool = field(default_factory=lambda: os.getenv("LDM_S3_API", "on").strip().lower() not in ("0", "off", "false"))
     # ai_garbage_detection import CSV (backend/services/garbage_export.py). OFF by default: when on, every finished
     # four-screenshot job / video analysis is also exported (a failed export never fails the analysis).
     garbage_export_mode: str = field(default_factory=lambda: os.getenv("LDM_GARBAGE_EXPORT", "off").strip().lower())

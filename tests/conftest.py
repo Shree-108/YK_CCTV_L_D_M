@@ -91,6 +91,7 @@ def cfg(tmp_path: Path) -> AppConfig:
     c.storage_dir = tmp_path / "storage"
     c.db_path = tmp_path / "storage" / "test.db"
     c.start_cameras = False
+    c.s3_api = False        # /api/v1 would build the S3 service from .env; tests/test_service.py mounts it on a fake S3
     c.ensure_dirs()
     return c
 

@@ -2,7 +2,7 @@
 
 Reads storage/litter_monitor.db READ-ONLY (never modified or deleted) and the annotated screenshots on disk. For every
 distinct video (by content SHA-256) the latest finished four-screenshot analysis is written through the same
-``persist_video`` as a new analysis: 4 screenshots + individual CSV in its folder, entries merged into the complete CSV.
+``persist_video`` as a new analysis: 4 screenshots + one CSV directly in the litter-detection folder.
 Entries come from the existing builder (daily_csv.job_entries), so they are exactly what the app exported.
 Videos without a trustworthy recording time are skipped and listed (no time is invented).
 
@@ -73,7 +73,7 @@ def run(apply: bool, db_path: Path) -> dict[str, Any]:
                                     store_name=it["store_name"], entries=it["entries"], source=it["source"],
                                     screenshots={i: Path(p).read_bytes() for i, p in it["screenshots"].items()},
                                     analysed_at=it["analysed_at"])
-                row.update(folder=res["folder"], complete_total=res["complete"]["totalEntries"])
+                row.update(folder=res["base"], csv=res["individual_csv"])
             except DocumentError as exc:
                 row["error"] = str(exc)
         report["videos"].append(row)
