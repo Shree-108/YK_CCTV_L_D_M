@@ -33,20 +33,20 @@ Code: `backend/service/`.
 6. S3 (`backend/service/documents.py`), in this order; the job is COMPLETED only after all of it:
 
        s3://<LDM_S3_BUCKET>/<LDM_S3_PREFIX>{cart}/{MM-YYYY}/{DD-MM-YYYY}/litter-detection/
-         img/{analysis_id}/screenshot_01.jpg ..   annotated (video 1-12, image 1)
-         img/{analysis_id}/original_01.jpg ..     as analysed
-         img/{analysis_id}/roi.json
-         csv/{analysis_id}/YYYY_MM_DD.csv         individual CSV
-         csv/{analysis_id}/report.csv             six-column report
-         csv/YYYY_MM_DD_complete.csv              cumulative CSV of the store and day
+         {analysis_id}_screenshot_01.jpg ..   annotated pictures (video: one per moment, image: 1)
+         {analysis_id}.csv                    the analysis' single CSV: every screenshot's result
 
-   e.g. `s3://ai-training-bot/detection/54/12-2026/08-12-2026/litter-detection/img/...` (bucket `ai-training-bot`,
+   Flat: no `img/` / `csv/` / per-analysis sub-folders, no originals or roi.json in S3. The cumulative
+   `YYYY_MM_DD_complete.csv` is built on demand by `GET /api/v1/reports/complete.csv` (not stored). Analyses stored in
+   the earlier `img/{analysis_id}/` + `csv/{analysis_id}/` layout are still read.
+
+   e.g. `s3://ai-training-bot/detection/54/12-2026/08-12-2026/litter-detection/...` (bucket `ai-training-bot`,
    prefix `detection/`; the same day folder also holds other detection types such as `uniform-detection/`).
    `{cart}` = the cart number of a `cart_<N>` store (`cart_54` -> `54`, like the source folders `training_bot/54/`).
    The day folder = the source folder's day for an `s3_uri` input, else the analysis day (IST).
 
-   Folder day = processing day (IST); individual CSV name = recording / capture day; complete CSV = processing day,
-   one per store, merged with If-Match (a new day's file is rebuilt from the store's per-analysis CSVs).
+   Folder day = processing day (IST); the complete CSV merges every per-analysis CSV of the store (latest analysis of
+   an input wins).
    `analysis_id` = `<file stem>_<12 hex of the input SHA-256>_<10 hex of the analysis fingerprint>` (entries, store,
    ROI, picture bytes): a retry with the same results reuses its folder (partial uploads are completed, nothing is
    duplicated); a reanalysis with changed results gets a new folder and never touches the earlier outputs. In the
@@ -111,12 +111,10 @@ contradicts the cart folder, 503 the object cannot be read. The source object is
  "message": "Video 20261208_…_163015.mp4 analysed (4 screenshot(s), 1 with litter); annotated image(s) and CSV stored in s3://ai-training-bot/detection/50/12-2026/08-12-2026/litter-detection/",
  "store": {"storeKey": "cart_50", "cartId": "50", "storeName": ""},
  "s3": {"bucket": "ai-training-bot",
-        "img_folder": "detection/50/12-2026/08-12-2026/litter-detection/img/<analysis_id>/",
-        "csv_folder": "detection/50/12-2026/08-12-2026/litter-detection/csv/<analysis_id>/",
-        "screenshots": ["…/img/<analysis_id>/screenshot_01.jpg", "…"], "originals": ["…"],
-        "report_csv": "…/csv/<analysis_id>/report.csv", "individual_csv": "…/csv/<analysis_id>/2026_12_08.csv",
-        "complete_csv": "detection/50/12-2026/08-12-2026/litter-detection/csv/2026_12_08_complete.csv",
-        "complete_total_entries": 12, "complete_added": 4},
+        "folder": "detection/50/12-2026/08-12-2026/litter-detection/",
+        "screenshots": ["…/litter-detection/<analysis_id>_screenshot_01.jpg", "…"],
+        "csv": "detection/50/12-2026/08-12-2026/litter-detection/<analysis_id>.csv",
+        "already_stored": false},
  "entries": [ … ], "screenshots": [{"idx": 1, "outcome": "LITTER_DETECTED", … }], "duration_sec": 41.2}
 ```
 
