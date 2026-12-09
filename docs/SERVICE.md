@@ -34,7 +34,11 @@ Code: `backend/service/`.
 
        s3://<LDM_S3_BUCKET>/<LDM_S3_PREFIX>{MM-YYYY}/{DD-MM-YYYY}/{cart}/litter-detection/
          {analysis_id}_screenshot_01.jpg ..   annotated pictures (video: one per moment, image: 1)
-         YYYY_MM_DD.csv                       ONE CSV of the folder: every processed file of that cart and day
+         YYYY_MM_DD.csv                       ONE CSV of the folder: one row per processed image (video: per screenshot)
+
+   Day CSV columns: `cart_id,camera_id,timestamp,image_name,litter_class,confidence_score,detection_status,remark`
+   (timestamp = capture time, India time, `YYYY-MM-DD HH:MM:SS`; image_name = the image file name, a video screenshot
+   `<video file>_s<N>.jpg`).
 
    Flat: no `img/` / `csv/` / per-analysis sub-folders, no CSV per image, no originals or roi.json in S3. Each analysis
    is merged into the day CSV (conditional write); a re-run of a file replaces that file's entries, never adds them
@@ -109,7 +113,9 @@ contradicts the cart folder, 503 the object cannot be read. The source object is
 
 **Overwrite (S3 inputs).** An `s3_uri` input replaces its earlier result: once the new result is stored and verified,
 the outputs of earlier analyses of the same file name in the same cart / day output folder are deleted. They're
-listed in `s3.replaced`. An identical re-run writes and deletes nothing. If the delete fails (for example, no
+listed in `s3.replaced`. The folder's day CSV is always written again, so its Last modified time shows the run,
+even when the rows are unchanged (`already_stored: false`). An identical re-run deletes nothing. If the delete
+fails (for example, no
 `s3:DeleteObject`), the new result is kept and `s3.replace_error` says why. Uploads (`file`) never delete anything,
 because two uploads with the same name can be different files.
 

@@ -134,7 +134,8 @@ def test_three_videos_each_folder_and_complete_accumulates(svc, make_video):
     assert six.text.splitlines()[0] == SIX
     doc = client.get(f"/api/detect/video/{j['id']}/report", params={"format": "document"})
     assert doc.headers["content-disposition"] == f'attachment; filename="{docs.today():%Y_%m_%d}.csv"'
-    assert '"cart_50",50,' in doc.text.replace("cart_50,50,", '"cart_50",50,')
+    lines = doc.text.splitlines()                                     # the folder's CSV: one row per screenshot
+    assert lines[0] == ",".join(docs.DAY_COLUMNS) and len(lines) == 1 + 24 and lines[1].startswith("50,")
     checks = client.get("/api/results/checks", params={"limit": 50}).json()
     assert checks["total"] == 24 and len(checks["rows"]) == 24 and checks["summary"]["total"] == 24
     assert {r["store_key"] for r in checks["rows"]} == {"cart_50"}
@@ -209,7 +210,7 @@ def test_image_analysis_outputs_roi_and_detections(svc):
     (e,) = row["entries"]
     assert row["storeKey"] == "cart_50" and row["cartId"] == 50 and row["storeName"] == ""
     assert e["capturedAt"] == "2026-12-01T00:00:00+05:30" and "time of day not given" in e["remark"]
-    assert e["sourceFile"] == FIXTURE_IMAGE.name and e["imageName"].startswith(FIXTURE_IMAGE.stem + "_")
+    assert e["sourceFile"] == FIXTURE_IMAGE.name and e["imageName"] == FIXTURE_IMAGE.name   # image_name in the CSV
     assert all(d["status"] == "confirmed" for d in f["detections"])         # validated boxes only
     assert f["outcome"] in ("LITTER_DETECTED", "NO_LITTER_DETECTED", "ERROR")
     if e["detectionStatus"] == "litter_detected":
@@ -404,9 +405,12 @@ def test_cron_analyze_from_s3_path_uses_its_cart_and_day(svc):
     assert fake.objs[b["s3"]["screenshots"][0]][:2] == b"\xff\xd8"
     assert fake.objs[src] == FIXTURE_IMAGE.read_bytes()                       # the source is never changed
     assert not [k for k in fake.objs if "/50/litter-detection/" in k]       # not filed under the default cart
-    # a repeated cron call is idempotent: same folder, nothing added
+    # a repeated cron call: same folder, nothing added; the day CSV is written again (overwrite) with the same rows
+    csv_before, puts = fake.objs[b["s3"]["csv"]], fake.puts
     r2 = client.post("/api/v1/analyze", data={"s3_uri": uri})               # form fields work as well as JSON
-    assert r2.status_code == 200 and r2.json()["s3"]["csv"] == b["s3"]["csv"] and r2.json()["s3"]["already_stored"]
+    assert r2.status_code == 200 and r2.json()["s3"]["csv"] == b["s3"]["csv"]
+    assert not r2.json()["s3"]["already_stored"] and fake.puts > puts       # rewritten ...
+    assert fake.objs[b["s3"]["csv"]] == csv_before                           # ... with the same content
     assert sorted(k for k in fake.objs if k.startswith(base)) == sorted(b["s3"]["screenshots"] + [b["s3"]["csv"]])
 
     n = len(fake.objs)
@@ -492,7 +496,7 @@ def test_scan_finds_every_cart_of_a_day_and_overwrites_earlier_results(svc):
     n = len(fake.objs)
     again = run({"s3_prefix": root, "date": "2026-12-08", "wait": False})      # background mode + polling
     assert again["counts"]["done"] == 3 and len(fake.objs) == n
-    assert all(f["replaced"] == [] and f["already_stored"] for f in again["files"])
+    assert all(f["replaced"] == [] and not f["already_stored"] for f in again["files"])   # day CSVs rewritten
     skip = run({"s3_prefix": root, "date": "2026-12-08", "cart": "cart_55", "overwrite": False})
     assert [f["file"] for f in skip["files"]] == ["counter_ccc.jpg"] and skip["counts"]["skipped"] == 1
     assert len(fake.objs) == n

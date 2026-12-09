@@ -240,7 +240,8 @@ class Service:
             res = persist_analysis(self.s3(), self.target, ref=aid, store_key=a.store_key, cart_id=a.cart_id,
                                    store_name=a.store_name, entries=a.entries, source=a.source,
                                    screenshots=a.images, analysed_at=a.analysed_at, originals=a.originals, roi=roi,
-                                   day=day, report_csv=report_csv)
+                                   day=day, report_csv=report_csv,
+                                   rewrite_csv=bool(job.get("_replace")))   # overwrite: the day CSV is written again
             if job.get("_replace"):
                 # overwrite: the new result is stored and verified; now the earlier results of this file go
                 try:
@@ -322,6 +323,8 @@ class Service:
             for src, sub in docs.split_by_source(self.rows(key, o.get("ETag"))).items():
                 ref = docs.ref_for_source(src, pictures.get(d["base"], {}),
                                           next((x.get("etag", "") for r in sub for x in r["sourceFiles"]), ""))
+                # the day CSV keeps no analysis time: its folder's day orders it against earlier layouts
+                sub = [{**r, "createdAt": r["createdAt"] or f"{d['day'].isoformat()}T23:59:59+05:30"} for r in sub]
                 out.append((ref, key, sub))
                 where[ref] = (f"{d['base']}{ref}_", None)
         self.where = where

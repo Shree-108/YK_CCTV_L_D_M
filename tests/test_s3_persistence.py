@@ -98,7 +98,7 @@ def test_one_csv_for_every_processed_file_of_the_folder(monkeypatch):
         assert len(day_entries(s3)) == 4 * i                             # 4, 8, 12, 16
     (row,) = day_rows(s3)                                                # one store/day row, entries merged into it
     assert row["storeKey"] == STORE and row["cartId"] == 50 and len(row["sourceFiles"]) == 4
-    assert s3.objs[DAY_CSV].decode().startswith(HEADER + "\r\n")
+    assert s3.objs[DAY_CSV].decode().startswith(",".join(docs.DAY_COLUMNS) + "\r\n")
     assert {e["sourceFile"] for e in row["entries"]} == {"a.mp4", "b.mp4", "c.jpg", "d.mp4"}
     _, rows, n = complete(s3, monkeypatch)
     assert n == 16 and len(s3.objs) == 17                               # the complete CSV is not stored
@@ -268,3 +268,52 @@ def test_malformed_day_csv_is_left_untouched():
     assert s3.objs[DAY_CSV] == b"a,b\r\n1,2\r\n"
     with pytest.raises(docs.DocumentError, match="outside the prefix"):
         docs.put_once(s3, T, "other/x.jpg", b"x", "image/jpeg")
+
+
+def test_day_csv_is_one_row_per_image_in_the_requested_format():
+    s3 = FakeS3()
+    es = [{"capturedAt": "2026-12-09T15:32:06+05:30", "cameraId": "", "imageName": "counter_f9863df608be4571_1.jpg",
+           "litterClass": "", "confidenceScore": "", "detectionStatus": "clean",
+           "remark": "no litter detected by the model; pavement not found", "storeName": "Cart 54",
+           "sourceFile": "counter_f9863df608be4571.jpg"}]
+    day = dt.date(2026, 12, 9)
+    ref = docs.analysis_ref(docs.input_ref("counter_f9863df608be4571.jpg", "a" * 64), "b" * 64)
+
+    def store_image():
+        return docs.persist_analysis(s3, T, ref=ref, store_key="cart_54", cart_id=54, store_name="Cart 54",
+                                     entries=es, screenshots={1: b"jpg"}, analysed_at="2026-12-09T15:33:00+05:30",
+                                     source={"key": "counter_f9863df608be4571.jpg", "etag": "e" * 32,
+                                             "lastModified": ""}, day=day)
+    r = store_image()
+    vid = entries("clip.mp4", "2026-12-09", n=2, status="litter_detected")
+    vid[0].update(litterClass="plastic_bag", confidenceScore=87.5, remark="=1 litter object: plastic_bag 87.5")
+    docs.persist_analysis(s3, T, ref=docs.analysis_ref(docs.input_ref("clip.mp4", "c" * 64), "d" * 64),
+                          store_key="cart_54", cart_id=54, store_name="", entries=vid,
+                          source={"key": "clip.mp4", "etag": "", "lastModified": ""}, screenshots={1: b"a", 2: b"b"},
+                          analysed_at="2026-12-09T15:40:00+05:30", day=day)
+    text = s3.objs[r["individual_csv"]].decode()
+    assert text.splitlines() == [
+        "cart_id,camera_id,timestamp,image_name,litter_class,confidence_score,detection_status,remark",
+        "54,,2026-12-09 15:32:06,counter_f9863df608be4571.jpg,,,clean,"
+        "no litter detected by the model; pavement not found",
+        "54,,2026-12-09 16:31:00,clip.mp4_s1.jpg,plastic_bag,87.5,litter_detected,"
+        "'=1 litter object: plastic_bag 87.5",                          # spreadsheet-safe
+        "54,,2026-12-09 16:32:00,clip.mp4_s2.jpg,,,litter_detected,litter_detected remark"]
+    rows = docs.parse(text, r["individual_csv"])                    # read back losslessly
+    got = {e["imageName"]: e for row in rows for e in row["entries"]}
+    assert got["clip.mp4_s1.jpg"]["sourceFile"] == "clip.mp4" and got["clip.mp4_s1.jpg"]["remark"].startswith("=1")
+    assert got["counter_f9863df608be4571.jpg"]["sourceFile"] == "counter_f9863df608be4571.jpg"
+    assert {row["storeKey"] for row in rows} == {"cart_54"}
+    snapshot = dict(s3.objs)
+    assert store_image()["individual_existed"] and s3.objs == snapshot     # a retry rewrites nothing
+
+
+def test_day_csv_of_the_11_column_format_is_converted_on_the_next_write():
+    s3 = FakeS3()
+    rows: list = []
+    docs.merge_analysis(rows, store_key=STORE, cart_id=50, store_name="", entries=entries("a.mp4", "2026-12-01"),
+                        source={"key": "a.mp4", "etag": "", "lastModified": ""}, now="2026-12-01T12:00:00+05:30")
+    docs.put_once(s3, T, DAY_CSV, dc.to_csv(rows).encode(), "text/csv")
+    persist(s3, "b.mp4", day="2026-12-01")
+    text = s3.objs[DAY_CSV].decode()
+    assert text.startswith(",".join(docs.DAY_COLUMNS)) and len(text.splitlines()) == 1 + 8

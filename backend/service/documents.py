@@ -7,7 +7,16 @@ as the source folders ``training_bot/{MM-YYYY}/{DD-MM-YYYY}/{cart}/``), e.g.
 ``s3://ai-training-bot/detection/12-2026/08-12-2026/54/litter-detection/`` - flat, no sub-folders::
 
     <base>{analysis_id}_screenshot_01.jpg ..   annotated pictures (video: one per moment, image: 1)
-    <base>YYYY_MM_DD.csv                       ONE CSV of the folder: every processed image / video of the day
+    <base>YYYY_MM_DD.csv                       ONE CSV of the folder: one row per processed image / screenshot
+
+The day CSV (``DAY_COLUMNS``)::
+
+    cart_id,camera_id,timestamp,image_name,litter_class,confidence_score,detection_status,remark
+    54,,2026-12-09 15:32:06,counter_f9863df608be4571.jpg,,,clean,no litter detected by the model; ...
+
+``timestamp`` = capture time (India time); ``image_name`` = the image's file name (a video screenshot:
+``<video file>_s<N>.jpg``). It is read back into the store/day rows the rest of the service uses; a day CSV written
+earlier in the 11-column format is still read and converted on its next write.
 
 The cumulative ``YYYY_MM_DD_complete.csv`` (every day, every store) is built on demand (GET
 /api/v1/reports/complete.csv), not stored. Results of the earlier layouts - ``<base>img/{analysis_id}/`` +
@@ -75,6 +84,14 @@ INDIVIDUAL_RE = _layout_res(rf"{_REF}\.csv")                                    
 LEGACY_INDIVIDUAL_RE = _layout_res(rf"{CSV_DIR}/{_REF}/\d{{4}}_\d{{2}}_\d{{2}}\.csv")   # earlier img/ + csv/ (read only)
 DAY_CSV_RE = _layout_res(rf"{_FILEDAY}\.csv")                                    # one per folder
 SHOT_NAME_RE = re.compile(r"^([A-Za-z0-9_-]{1,120})_screenshot_\d{2}\.jpg$")
+# the day CSV: one row per processed image (a video: per screenshot)
+DAY_COLUMNS = ["cart_id", "camera_id", "timestamp", "image_name", "litter_class", "confidence_score",
+               "detection_status", "remark"]
+VIDEO_SHOT_RE = re.compile(r"^(.+\.(?:avi|m4v|mkv|mov|mp4|webm|bmp|jpeg|jpg|png|webp))_s(\d+)\.jpg$",
+                           re.IGNORECASE)          # <file>_s<N>.jpg: screenshot N of a video (or of an image, N > 1)
+IMAGE_SUFFIXES = (".bmp", ".jpeg", ".jpg", ".png", ".webp")
+_FOLDER_STORE_RES = (re.compile(rf"\d{{2}}-\d{{4}}/\d{{2}}-\d{{2}}-\d{{4}}/([^/]+)/{OUTPUT_DIR}/[^/]+$"),  # current
+                     re.compile(rf"([^/]+)/\d{{2}}-\d{{4}}/\d{{2}}-\d{{2}}-\d{{4}}/{OUTPUT_DIR}/[^/]+$"))  # earlier
 COMPLETE_RE = _layout_res(rf"{CSV_DIR}/{_FILEDAY}_complete\.csv")
 
 
@@ -243,6 +260,8 @@ def parse(text: Optional[str], key: str) -> list[dict[str, Any]]:
     if not text or not text.strip():
         return []
     reader = csv.DictReader(io.StringIO(text, newline=""))
+    if reader.fieldnames == DAY_COLUMNS:
+        return parse_day(reader, key)
     if reader.fieldnames != COLUMNS:
         raise DocumentError(f"{key} has a different header ({reader.fieldnames}); it is left untouched")
     rows = []
@@ -259,6 +278,98 @@ def parse(text: Optional[str], key: str) -> list[dict[str, Any]]:
             raise DocumentError(f"{key} line {n} is malformed ({exc}); it is left untouched") from None
         rows.append(r)
     return rows
+
+
+# ---------------------------------------------------------------- the day CSV (one row per image / screenshot)
+def _plain(v: Any) -> str:
+    return "" if v is None else str(v)
+
+
+def canonical_entry(e: dict[str, Any]) -> dict[str, Any]:
+    """An entry exactly as it reads back from the day CSV (image name, text fields, no store name)."""
+    src = _plain(e.get("sourceFile"))
+    m = re.search(r"_s(\d+)\.jpg$", _plain(e.get("imageName")))
+    n = int(m.group(1)) if m else 1
+    if src.lower().endswith(IMAGE_SUFFIXES) and n == 1:
+        name = src                                           # an image: its own file name
+    else:
+        name = f"{src}_s{n}.jpg"                             # a video screenshot
+    return {"capturedAt": _plain(e.get("capturedAt")), "cameraId": _plain(e.get("cameraId")), "imageName": name,
+            "litterClass": _plain(e.get("litterClass")), "confidenceScore": _plain(e.get("confidenceScore")),
+            "detectionStatus": _plain(e.get("detectionStatus")), "remark": _plain(e.get("remark")), "storeName": "",
+            "sourceFile": src}
+
+
+def _regroup(items: list[tuple[str, Any, dict[str, Any]]]) -> list[dict[str, Any]]:
+    """(storeKey, cartId, canonical entry) -> store / recording-day rows."""
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    for store_key, cart_id, e in items:
+        day = dc.day_of(e["capturedAt"])
+        r = rows.setdefault((store_key, day), {
+            "storeKey": store_key, "cartId": cart_id, "storeName": "", "date": dc.day_start(day), "entries": [],
+            "totalEntries": 0, "sourceFiles": [], "parserVersion": dc.PARSER_VERSION, "lastSyncedAt": "",
+            "createdAt": "", "updatedAt": ""})
+        r["entries"].append(e)
+        if all(x["key"] != e["sourceFile"] for x in r["sourceFiles"]):
+            r["sourceFiles"].append({"key": e["sourceFile"], "etag": "", "lastModified": ""})
+    for r in rows.values():
+        r["totalEntries"] = len(r["entries"])
+    return sorted(rows.values(), key=lambda r: (r["date"], r["storeKey"]))
+
+
+def canonical_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rows of any stored format, as they read back from the day CSV."""
+    return _regroup([(r["storeKey"], r["cartId"], canonical_entry(e)) for r in rows for e in r["entries"]])
+
+
+def _unsafe(v: str) -> str:
+    """Undo the spreadsheet-safety quote of csv_safety.safe_cell."""
+    return v[1:] if v.startswith("'") and v[1:].startswith(("=", "+", "-", "@", "\t", "\r")) else v
+
+
+def parse_day(reader: Any, key: str) -> list[dict[str, Any]]:
+    """Store / recording-day rows of a day CSV (``DAY_COLUMNS``)."""
+    m = next((m for p in _FOLDER_STORE_RES if (m := p.search(key))), None)
+    folder_store = m.group(1) if m else ""
+    items = []
+    for n, r in enumerate(reader, start=2):
+        try:
+            r = {k: _unsafe(v or "") for k, v in r.items() if k is not None}
+            ts = dt.datetime.strptime(r["timestamp"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=IST)
+            name = r["image_name"]
+            if not name:
+                raise ValueError("image_name is empty")
+        except (ValueError, TypeError, KeyError) as exc:
+            raise DocumentError(f"{key} line {n} is malformed ({exc}); it is left untouched") from None
+        v = VIDEO_SHOT_RE.fullmatch(name)
+        cart = r["cart_id"]
+        if folder_store and not folder_store.isdigit():
+            store_key = folder_store                         # a store folder that is not a bare cart number
+        else:
+            store_key = f"cart_{int(cart or folder_store)}" if (cart or folder_store).isdigit() else folder_store
+        items.append((store_key, int(cart) if cart.isdigit() else cart, {
+            "capturedAt": dc.iso(ts), "cameraId": r["camera_id"], "imageName": name,
+            "litterClass": r["litter_class"], "confidenceScore": r["confidence_score"],
+            "detectionStatus": r["detection_status"], "remark": r["remark"], "storeName": "",
+            "sourceFile": v.group(1) if v else name}))
+    return _regroup(items)
+
+
+def day_to_csv(rows: Iterable[dict[str, Any]]) -> str:
+    """The day CSV: one row per image / screenshot, in capture order."""
+    from backend.core.csv_safety import safe_row
+    lines = sorted(((r, e) for r in rows for e in r["entries"]),
+                   key=lambda x: (x[1]["capturedAt"], x[1]["imageName"], x[1]["sourceFile"]))
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=DAY_COLUMNS, quoting=csv.QUOTE_MINIMAL, lineterminator="\r\n")
+    w.writeheader()
+    for r, e in lines:
+        ts = dt.datetime.fromisoformat(e["capturedAt"]).astimezone(IST).strftime("%Y-%m-%d %H:%M:%S")
+        w.writerow(safe_row({"cart_id": _plain(r.get("cartId")), "camera_id": e["cameraId"], "timestamp": ts,
+                             "image_name": e["imageName"], "litter_class": e["litterClass"],
+                             "confidence_score": e["confidenceScore"], "detection_status": e["detectionStatus"],
+                             "remark": e["remark"]}))
+    return buf.getvalue()
 
 
 def _entry_key(e: dict[str, Any]) -> tuple[str, str]:
@@ -462,20 +573,25 @@ def new_day_rows(s3: Any, t: Target, store: str, day: dt.date, exclude: Iterable
 
 def update_day_csv(s3: Any, t: Target, key: str, *, store_key: str, cart_id: Any, store_name: str,
                    entries: list[dict[str, Any]], source: dict[str, str], now: Optional[str] = None,
-                   created_at: Optional[str] = None) -> dict[str, Any]:
+                   created_at: Optional[str] = None, rewrite: bool = False) -> dict[str, Any]:
     """Merge one analysis into the day CSV ``key`` (created when absent): the input file's entries become exactly this
     analysis' entries. Conditional write (If-Match / If-None-Match), re-read and re-merged on a conflict."""
     _guard(t, key)
+    entries = [canonical_entry(e) for e in entries]               # exactly as they read back from the day CSV
+    source = {"key": source.get("key", ""), "etag": "", "lastModified": ""}
     for attempt in range(RETRIES):
         stamp = now or dc.now_iso()
         text, etag = s3core.read_text(s3, t.bucket, key)
-        rows = parse(text, key) if etag is not None else []
-        res = merge_analysis(rows, store_key=store_key, cart_id=cart_id, store_name=store_name, entries=entries,
+        head = (text or "").lstrip("﻿").split("\n", 1)[0].strip()
+        old_format = etag is not None and bool(head) and head != ",".join(DAY_COLUMNS)   # converted on this write
+        rows = canonical_rows(parse(text, key)) if etag is not None else []
+        res = merge_analysis(rows, store_key=store_key, cart_id=cart_id, store_name="", entries=entries,
                              source=source, now=stamp, created_at=created_at, replace_source=True)
         total = sum(len(r["entries"]) for r in rows)
-        if not (res["added"] or res["replaced"] or res["sources"] or res["removed"]) and etag is not None:
+        changed = res["added"] or res["replaced"] or res["sources"] or res["removed"] or old_format
+        if not changed and etag is not None and not rewrite:     # ``rewrite``: written again even when unchanged
             return {"key": key, "written": False, **res, "totalEntries": total}
-        body = dc.to_csv(rows).encode("utf-8")
+        body = day_to_csv(rows).encode("utf-8")
         cond = {"IfMatch": etag} if etag else {"IfNoneMatch": "*"}
         try:
             put = s3core._put(s3, t.bucket, key, body, len(body), s3core.sha256_b64(body),
@@ -538,7 +654,8 @@ def complete_text(s3: Any, t: Target, stores: Iterable[str] = ()) -> tuple[str, 
 
 def persist_analysis(s3: Any, t: Target, *, ref: str, store_key: str, cart_id: Any, store_name: str,
                      entries: list[dict[str, Any]], source: dict[str, str], screenshots: dict[int, bytes],
-                     analysed_at: str, day: Optional[dt.date] = None, **_ignored: Any) -> dict[str, Any]:
+                     analysed_at: str, day: Optional[dt.date] = None, rewrite_csv: bool = False,
+                     **_ignored: Any) -> dict[str, Any]:
     """The annotated pictures ``<base>{analysis_id}_screenshot_0N.jpg``, then the analysis merged into the folder's one
     CSV ``<base>YYYY_MM_DD.csv`` (all processed images of the day). Raises unless all of it is stored and verified.
     (``originals``, ``roi``, ``report_csv`` of earlier callers are accepted and not stored.)"""
@@ -550,7 +667,7 @@ def persist_analysis(s3: Any, t: Target, *, ref: str, store_key: str, cart_id: A
              for idx, jpg in sorted(screenshots.items())]
     key = day_csv_key(t, store_key, day)
     res = update_day_csv(s3, t, key, store_key=store_key, cart_id=cart_id, store_name=store_name, entries=entries,
-                         source=source, now=dc.now_iso(), created_at=analysed_at)
+                         source=source, now=dc.now_iso(), created_at=analysed_at, rewrite=rewrite_csv)
     return {"base": output_dir(t, store_key, day), "folder": fkey, "csv_folder": None,
             "screenshots": [x["key"] for x in shots], "originals": [], "roi_json": None, "report_csv": None,
             "individual_csv": key, "individual_existed": not res["written"], "entries": len(entries),
