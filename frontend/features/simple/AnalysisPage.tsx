@@ -148,8 +148,17 @@ function Banner({ tone, children }: { tone: 'litter' | 'clean' | 'error'; childr
   )
 }
 
-function MomentBadge({ litter }: { litter: boolean }) {
-  return litter
+/** Plain reason of an invalid picture: the backend's "invalid image - <reason>" text, else unreadable. */
+function invalidReason(error: string | null | undefined): string {
+  const e = (error ?? '').trim()
+  return e.startsWith('invalid image - ') ? e.slice('invalid image - '.length) : 'the file could not be opened or read'
+}
+
+function MomentBadge({ outcome }: { outcome: string | null | undefined }) {
+  if (outcome !== 'LITTER_DETECTED' && outcome !== 'NO_LITTER_DETECTED') {
+    return <span className="inline-flex items-center gap-1.5 rounded-md border border-warn/50 bg-warn-bg px-2.5 py-1 text-[15px] font-semibold text-warn"><CircleHelp className="size-4" aria-hidden />Invalid</span>
+  }
+  return outcome === 'LITTER_DETECTED'
     ? <span className="inline-flex items-center gap-1.5 rounded-md border border-crit/50 bg-crit-bg px-2.5 py-1 text-[15px] font-semibold text-crit"><AlertTriangle className="size-4" aria-hidden />Litter found</span>
     : <span className="inline-flex items-center gap-1.5 rounded-md border border-ok/50 bg-ok-bg px-2.5 py-1 text-[15px] font-semibold text-ok"><ShieldCheck className="size-4" aria-hidden />Clean</span>
 }
@@ -172,7 +181,7 @@ function JobResult({ job, onNew }: { job: SampledJob; onNew: () => void }) {
     <div className="flex flex-col gap-4">
       {outcome === 'litter' ? <Banner tone="litter">Litter found: {items(most || 1)}</Banner>
         : outcome === 'clean' ? <Banner tone="clean">No litter found</Banner>
-          : <Banner tone="error">We could not check this file</Banner>}
+          : <Banner tone="error">Invalid {image ? 'image' : 'video'}: not checked for litter</Banner>}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <span className="min-w-0 truncate text-[15px] font-medium text-fg">{job.video_name ?? (image ? 'Your image' : 'Your video')}</span>
         <button type="button" onClick={onNew}
@@ -180,7 +189,11 @@ function JobResult({ job, onNew }: { job: SampledJob; onNew: () => void }) {
           <RotateCcw className="size-4" aria-hidden />Check another file</button>
       </div>
       {outcome === 'error' && (
-        <p className="text-[15px] text-fg-2">The file could not be opened or read. Please try again with another copy of the file.</p>
+        <p className="text-[15px] text-fg-2">
+          {image
+            ? <>This picture cannot be used: {invalidReason(frames[0]?.error ?? job.summary?.errors?.[0]?.error)}. Please retake it with a clean, uncovered lens, steady and in good light, showing the full area around the shop.</>
+            : <>No moment of this video could be used (camera covered, blurred, too dark or too bright, or not readable). Please check the camera and try another recording.</>}
+        </p>
       )}
       {!image && frames.length > 0 && <p className="text-[17px] font-medium text-fg">We checked {frames.length} moment{frames.length === 1 ? '' : 's'} from your video</p>}
       {frames.length > 0 && (
@@ -193,7 +206,7 @@ function JobResult({ job, onNew }: { job: SampledJob; onNew: () => void }) {
               {!image && (                                   // an image's result is the banner above
                 <figcaption className="flex flex-wrap items-center gap-3 px-4 py-3">
                   <span className="text-xl font-semibold text-fg">Moment {f.idx}</span>
-                  <MomentBadge litter={f.outcome === 'LITTER_DETECTED'} />
+                  <MomentBadge outcome={f.outcome} />
                 </figcaption>
               )}
             </figure>

@@ -134,13 +134,13 @@ def _place(want: Sequence[tuple[int, int]], tw: int, th: int, w: int, h: int, ta
 
 
 def annotate(frame: np.ndarray, litter: Sequence[Detection], *, error: Optional[str] = None,
-             **_ignored: Any) -> np.ndarray:
+             label: Optional[str] = None, **_ignored: Any) -> np.ndarray:
     """A copy of ``frame`` with the result drawn. ``litter``: validated boxes only. ``error``: the picture could not
-    be checked (only a grey "COULD NOT CHECK" tag is drawn)."""
+    be checked (only a grey tag is drawn: ``label``, default "COULD NOT CHECK")."""
     p = _Painter(frame)
     w, h = p.w, p.h
     if error:
-        summary, color = "COULD NOT CHECK", ERROR
+        summary, color = label or "COULD NOT CHECK", ERROR
     elif litter:
         n = len(litter)
         summary, color = f"LITTER FOUND – {n} ITEM{'S' if n != 1 else ''}", LITTER

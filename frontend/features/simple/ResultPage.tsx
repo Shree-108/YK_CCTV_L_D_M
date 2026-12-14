@@ -58,7 +58,7 @@ export default function ResultPage() {
         <SummaryCard label="Litter found" icon={AlertTriangle} tone="crit" value={s ? s.LITTER_DETECTED : null} active={show === 'LITTER_DETECTED'} onClick={() => pick('LITTER_DETECTED')} />
         <SummaryCard label="No litter" icon={ShieldCheck} tone="ok" value={s ? s.NO_LITTER_DETECTED : null} active={show === 'NO_LITTER_DETECTED'} onClick={() => pick('NO_LITTER_DETECTED')} />
       </div>
-      {s && s.ERROR > 0 && <p className="-mt-3 text-[15px] text-fg-3">{num(s.ERROR)} could not be checked.</p>}
+      {s && s.ERROR > 0 && <p className="-mt-3 text-[15px] text-fg-3">{num(s.ERROR)} invalid image{s.ERROR === 1 ? '' : 's'} (camera covered, blurred, too dark or too bright, or not readable).</p>}
 
       <Section title={show === 'LITTER_DETECTED' ? 'Litter found' : show === 'NO_LITTER_DETECTED' ? 'No litter' : 'All results'}
         actions={show ? <button type="button" onClick={() => setShow('')} className="text-[15px] font-medium text-fg underline-offset-4 hover:underline">Show all</button> : undefined}>

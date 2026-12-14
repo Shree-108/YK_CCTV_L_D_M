@@ -29,6 +29,10 @@ Owner brief 2026-12-08 (detection on every image and video, night CCTV included)
     camera text overlays are never litter (overlay.py); low-quality pictures may use a lower score only when the
         same object is seen in another moment (validation.py)
     ERROR only when the file cannot be opened or read (no decodable, undamaged picture at all)
+
+Owner request 2026-12-10 - supersedes "a readable picture is always judged": a readable picture with nothing to judge
+(lens covered, too blurred, too dark, too bright; backend/service/picture_check.py) is INVALID: an ERROR screenshot
+with error_type ``invalid_image`` and the reason, CSV status view_blocked, never "no litter". Not sent to the detector.
 ``LDM_ROI=off`` restores full-frame detection (validation rules still apply).
 
 Differences on purpose: no database rows, no alerts, no annotated images or reports on disk.
@@ -55,6 +59,7 @@ from backend.service import annotate as ann
 from backend.service import enhance
 from backend.service import moments
 from backend.service import overlay
+from backend.service import picture_check
 from backend.service import validation as val
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -229,6 +234,14 @@ def analyse_video(video: Path, original_name: str, recording: str, *, engine: An
             continue
         originals[idx] = Path(str(e.path)).read_bytes()
         e.image = None                                    # release the decoded picture (the JPEG is re-read)
+        bad = picture_check.check(img)                    # covered / blurred / too dark / too bright: not judged
+        if bad is not None:
+            check, shot, jpg = invalid_picture(img, bad, cam=cam, idx=idx, at=at, time_note=tnote,
+                                               shot_base={"video_time_sec": e.seconds, "frame_idx": e.frame})
+            checks.append(check)
+            shots.append(shot)
+            images[idx] = jpg
+            continue
         texts[idx] = overlay.find(img)                    # camera text rows, found on the raw picture
         pictures[idx], q = enhance.enhance(img)           # moments.py already refused damaged frames
         lowq[idx] = q.low
@@ -348,6 +361,18 @@ def finish_picture(p: val.Picture, vroi: service_roi.VideoRoi, settings: Any, *,
     return check, shot, jpg
 
 
+def invalid_picture(img: Any, bad: picture_check.Invalid, *, cam: str, idx: int, at: dt.datetime, time_note: str,
+                    shot_base: dict[str, Any]) -> tuple[ge.Check, dict[str, Any], bytes]:
+    """An INVALID picture (picture_check): ERROR screenshot + view_blocked camera check + picture tagged INVALID."""
+    check = ge.Check(cam, at, f"s{idx}", ge.BLOCKED, [], [], reason=bad.error, notes=[], time_note=time_note, idx=idx)
+    h, w = img.shape[:2]
+    m = bad.measures
+    shot = {"idx": idx, "outcome": ERROR_OUT, **shot_base, "error_type": "invalid_image", "invalid_reason": bad.code,
+            "error": bad.error, "image_size": [int(w), int(h)], "counts": {"confirmed": 0}, "detections": [],
+            "picture_check": {"edges": round(m.edges, 5), "sharp": round(m.sharp, 5), "coarse": round(m.coarse, 1), "mean": round(m.mean, 1)}}
+    return check, shot, _jpg(ann.annotate(img, [], error=bad.error, label="INVALID IMAGE"))
+
+
 # ============================================================================================ single image
 IMAGE_EXT = (".bmp", ".jpeg", ".jpg", ".png", ".webp")          # as the earlier Image Analysis (api/deps.IMAGE_EXTS)
 
@@ -407,20 +432,43 @@ def analyse_image(image: Path, original_name: str, capture: str, *, engine: Any,
     t1 = time.perf_counter()
     if float(img.std()) < 2.0:                 # one flat colour: nothing to read (no signal / covered lens)
         raise AnalysisError("The image cannot be analysed: it is one flat colour (no picture in it).")
+    bad = picture_check.check(img)             # covered / blurred / too dark / too bright: INVALID, not judged
+    if bad is not None:
+        vroi = service_roi.VideoRoi(None)
+        t2 = time.perf_counter()
+        check, shot, jpg = invalid_picture(img, bad, cam=cam, idx=1, at=at, time_note=tnote,
+                                           shot_base={"video_time_sec": None, "frame_idx": None})
+        infer_ms = 0.0
+    else:
+        check, shot, jpg, vroi, cam, infer_ms, t2 = _judge_image(
+            img, cam, at, tnote, engine=engine, settings=settings, roi_store=roi_store, rules=rules)
+        if cam != raw_cam and cam:
+            store_key, cart_id, store_name, store_source = resolve_store(export_settings, store_id, cam)
+            assigned = store_key != dc.UNASSIGNED
+    t3 = time.perf_counter()
+    return _image_analysis(image, name, data, original, check, shot, jpg, vroi, cam, store_key, cart_id, store_name,
+                           store_source, assigned, tnote, allowed_classes, t0, t1, t2, t3, infer_ms)
+
+
+def _judge_image(img: Any, cam: str, at: dt.datetime, tnote: str, *, engine: Any, settings: Any, roi_store: Any,
+                 rules: Optional[val.Rules]) -> tuple[ge.Check, dict[str, Any], bytes, Any, str, float, float]:
+    """Detection on one valid image (pavement ROI, detector, validation rules)."""
     texts = overlay.find(img)                  # camera text rows, found on the raw picture
     img, q = enhance.enhance(img)
     vroi = service_roi.resolve({1: img}, cam, settings, roi_store)
     if vroi.camera_id and not cam:
         cam = vroi.camera_id
-        store_key, cart_id, store_name, store_source = resolve_store(export_settings, store_id, cam)
-        assigned = store_key != dc.UNASSIGNED
     t2 = time.perf_counter()
     results, infer_ms = analyse_pictures(engine, {1: img}, settings, vroi, rules, {1: q.low}, {1: texts})
     check, shot, jpg = finish_picture(results[1], vroi, settings, cam=cam, idx=1, at=at, time_note=tnote,
-                                      caption=_caption(store_key if assigned else "", cam, None),
-                                      shot_base={"video_time_sec": None, "frame_idx": None})
-    del img, results
-    t3 = time.perf_counter()
+                                      caption="", shot_base={"video_time_sec": None, "frame_idx": None})
+    return check, shot, jpg, vroi, cam, infer_ms, t2
+
+
+def _image_analysis(image: Path, name: str, data: bytes, original: bytes, check: ge.Check, shot: dict[str, Any],
+                    jpg: bytes, vroi: Any, cam: str, store_key: str, cart_id: str, store_name: str, store_source: str,
+                    assigned: bool, tnote: str, allowed_classes: Optional[set[str]], t0: float, t1: float, t2: float,
+                    t3: float, infer_ms: float) -> Analysis:
     sha = hashlib.sha256(data).hexdigest()
     entry = _entry(check, cam, image_entry_name(name, sha), store_name if assigned else "", name, allowed_classes)
     shot["captured_at"] = entry["capturedAt"]

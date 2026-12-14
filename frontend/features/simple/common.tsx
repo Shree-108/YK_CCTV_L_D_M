@@ -10,7 +10,8 @@ import { CAPTURE_TZ, istDate } from '../../lib/capturedDate'
 
 export type PlainOutcome = 'litter' | 'clean' | 'error'
 
-/** LITTER_DETECTED / NO_LITTER_DETECTED / anything else (could not be checked) -> plain outcome. */
+/** LITTER_DETECTED / NO_LITTER_DETECTED / anything else (invalid image: covered, blurred, too dark or bright,
+ * or not readable - never clean) -> plain outcome. */
 export function plainOutcome(status: string | null | undefined): PlainOutcome {
   return status === 'LITTER_DETECTED' ? 'litter' : status === 'NO_LITTER_DETECTED' ? 'clean' : 'error'
 }
@@ -18,7 +19,7 @@ export function plainOutcome(status: string | null | undefined): PlainOutcome {
 export const OUTCOME_TEXT: Record<PlainOutcome, { label: string; icon: LucideIcon; chip: string; banner: string }> = {
   litter: { label: 'Litter found', icon: AlertTriangle, chip: 'bg-crit-bg text-crit border-crit/30', banner: 'bg-crit-bg text-crit border-crit/40' },
   clean: { label: 'No litter found', icon: ShieldCheck, chip: 'bg-ok-bg text-ok border-ok/30', banner: 'bg-ok-bg text-ok border-ok/40' },
-  error: { label: 'Could not check', icon: CircleHelp, chip: 'bg-warn-bg text-warn border-warn/30', banner: 'bg-warn-bg text-warn border-warn/40' },
+  error: { label: 'Invalid image', icon: CircleHelp, chip: 'bg-warn-bg text-warn border-warn/30', banner: 'bg-warn-bg text-warn border-warn/40' },
 }
 
 export function OutcomeChip({ status, className }: { status: string | null | undefined; className?: string }) {
